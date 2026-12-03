@@ -1327,6 +1327,7 @@
     return h("div", {},
       page("用户与权限", "系统自建账号；管理员可新建、改资料、改工号、重置密码、停用账号", [
         h("button", { class: "btn btn-ghost", onclick: () => permissionMatrix(A) }, "权限矩阵"),
+        A.isAdmin() ? h("button", { class: "btn btn-ghost", onclick: () => classManager(A) }, "班级管理") : null,
         h("button", { class: "btn btn-ghost", onclick: () => importUsers(A) }, "批量导入"),
         h("button", { class: "btn btn-primary", onclick: () => createUser(A) }, "新建账号"),
       ]),
@@ -1346,7 +1347,8 @@
           { title: "首次改密", render: (u) => u.must_change_password ? b("pending", "待改密") : h("span", { class: "muted small" }, "已完成") },
           { title: "", render: (u) => h("div", { class: "flex" },
             h("button", { class: "btn btn-sm btn-ghost", onclick: () => userDetail(A, u) }, "详情"),
-            h("button", { class: "btn btn-sm btn-ghost", onclick: () => toggleUser(A, u) }, u.is_active ? "停用" : "启用")), width: "140px" },
+            h("button", { class: "btn btn-sm btn-ghost", onclick: () => toggleUser(A, u) }, u.is_active ? "停用" : "启用"),
+            A.isAdmin() ? h("button", { class: "btn btn-sm btn-danger", onclick: () => deleteUser(A, u) }, "删除") : null), width: "220px" },
         ], rows, { empty: "没有用户" })));
   };
 
@@ -1374,6 +1376,76 @@
         ], rows.map((r) => ({ m: r[0], a: r[1], b: r[2], c: r[3], d: r[4] })))),
       footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "关闭")],
     });
+  }
+
+  function classManager(A) {
+    const st = A.store;
+    const rows = st.classes.slice().sort((a, b) => String(a.name).localeCompare(String(b.name), "zh"));
+    A.modal({
+      title: "班级管理", width: "900px",
+      body: h("div", { class: "stack" },
+        A.alert("班级由管理员自行新增、编辑、删除；删除前需先移除该班学生。", "info"),
+        table([
+          { title: "班级名称", render: (c) => h("b", {}, c.name) },
+          { title: "年级", render: (c) => c.grade || "—" },
+          { title: "专业", render: (c) => c.major || "—" },
+          { title: "班主任", render: (c) => st.users.find((u) => u.id === c.head_teacher_id)?.full_name || "—" },
+          { title: "学生数", render: (c) => st.users.filter((u) => u.role === "student" && u.class_id === c.id && u.is_active).length },
+          { title: "", render: (c) => h("div", { class: "flex" },
+            h("button", { class: "btn btn-sm btn-ghost", onclick: () => classForm(A, c) }, "编辑"),
+            h("button", { class: "btn btn-sm btn-danger", onclick: () => deleteClass(A, c) }, "删除")), width: "140px" },
+        ], rows, { empty: "暂无班级；点击“新增班级”开始建立" })),
+      footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "关闭"),
+        h("button", { class: "btn btn-primary", onclick: () => classForm(A) }, "新增班级")],
+    });
+  }
+
+  function classForm(A, existing) {
+    const name = h("input", { class: "input", value: existing?.name || "", placeholder: "如 2025级护理1班" });
+    const grade = h("input", { class: "input", value: existing?.grade || "", placeholder: "如 2025" });
+    const major = h("input", { class: "input", value: existing?.major || "", placeholder: "如 护理" });
+    const head = h("select", { class: "select" }, selectOptions(
+      A.store.users.filter((u) => ["admin", "academic", "teacher"].includes(u.role)).map((u) => ({ value: u.id, label: `${u.full_name}（${u.login_no}）` })),
+      existing?.head_teacher_id || "", "暂不指定"));
+    A.modal({
+      title: existing ? "编辑班级" : "新增班级", width: "620px",
+      body: h("div", { class: "stack" },
+        field("班级名称", name),
+        h("div", { class: "grid grid-2" }, field("年级", grade), field("专业", major)),
+        field("班主任", head),
+        A.alert("删除班级前，请先删除或转移该班学生；有课表、出勤等历史记录时也需先清理。", "info")),
+      footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "取消"),
+        h("button", { class: "btn btn-primary", onclick: async () => {
+          const payload = { name: name.value.trim(), grade: grade.value.trim() || null, major: major.value.trim() || null, head_teacher_id: head.value || null };
+          if (payload.name.length < 2) return toast("班级名称至少 2 个字", "err");
+          try {
+            if (A.demo) {
+              if (existing) Object.assign(existing, payload);
+              else A.store.classes.push({ id: "class-" + Date.now(), ...payload });
+              A.demoLog(existing ? "修改" : "新增", "班级", payload.name);
+              A.closeModal(); A.render(); return toast(existing ? "班级已更新" : "班级已新增", "ok");
+            }
+            await A.invoke("class-admin", { action: existing ? "update" : "create", class_id: existing?.id, class: payload });
+            await A.hydrate();
+            A.closeModal(); A.render(); classManager(A);
+            toast(existing ? "班级已更新" : "班级已新增", "ok");
+          } catch (e) { toast(A.humanError(e), "err"); }
+        } }, existing ? "保存修改" : "保存班级")],
+    });
+  }
+
+  function deleteClass(A, c) {
+    confirm(A, `删除班级「${c.name}」？`, "删除后该班级会从列表消失；若仍有学生、课表或出勤记录，系统会拒绝删除。", async () => {
+      try {
+        if (A.demo) {
+          A.store.classes = A.store.classes.filter((x) => x.id !== c.id);
+          A.demoLog("删除", "班级", c.name);
+          A.render(); classManager(A); return toast("班级已删除", "ok");
+        }
+        await A.invoke("class-admin", { action: "delete", class_id: c.id });
+        await A.hydrate(); A.render(); classManager(A); toast("班级已删除", "ok");
+      } catch (e) { toast(A.humanError(e), "err"); }
+    }, "确认删除");
   }
 
   function userDetail(A, u) {
@@ -1472,6 +1544,20 @@
         credentialModal(A, "密码已重置", [["姓名", u.full_name], ["工号/学号", u.login_no], ["临时密码", res.data.temp_password]]);
       } catch (e) { toast(A.humanError(e), "err"); }
     }, "生成新密码");
+  }
+
+  function deleteUser(A, u) {
+    confirm(A, `删除账号「${u.full_name}」？`, "账号和登录权限会一并删除；若该账号已有借出、报修、课表、出勤等业务记录，系统会拒绝删除，请改用停用。", async () => {
+      try {
+        if (A.demo) {
+          A.store.users = A.store.users.filter((x) => x.id !== u.id);
+          A.demoLog("删除", "用户", `${u.full_name} · ${u.login_no}`);
+          A.render(); return toast("账号已删除", "ok");
+        }
+        await A.invoke("admin-users", { action: "delete", user_id: u.id });
+        await A.hydrate(); A.render(); toast("账号已删除", "ok");
+      } catch (e) { toast(A.humanError(e), "err"); }
+    }, "确认删除");
   }
 
   function toggleUser(A, u) {

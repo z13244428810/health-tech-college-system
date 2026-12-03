@@ -291,6 +291,49 @@ Deno.serve((req) =>
         return ok({ user_id: userId, temp_password: password }, requestId);
       }
 
+      case "delete": {
+        const userId = String(body.user_id ?? "");
+        assert(userId, "缺少 user_id");
+        if (userId === profile.id) throw new HttpError(422, "BUSINESS_RULE", "不能删除当前登录账号");
+        const { data: target } = await db.from("profiles")
+          .select("id, role, full_name, login_no")
+          .eq("id", userId)
+          .maybeSingle();
+        if (!target) throw new HttpError(404, "NOT_FOUND", "用户不存在");
+        if (target.role === "admin") {
+          const { count } = await db.from("profiles").select("id", { head: true, count: "exact" })
+            .eq("role", "admin").eq("is_active", true);
+          assert((count ?? 0) > 1, "不能删除最后一个管理员", "BUSINESS_RULE", 422);
+        }
+        const refs: Array<[string, string]> = [
+          ["attendance_records", "student_id"],
+          ["leave_requests", "student_id"],
+          ["upload_grants", "student_id"],
+          ["asset_loans", "applicant_id"],
+          ["asset_repairs", "reporter_id"],
+          ["schedules", "teacher_id"],
+          ["teaching_tasks", "assignee_id"],
+          ["schedule_changes", "teacher_id"],
+        ];
+        for (const [table, column] of refs) {
+          const { count } = await db.from(table).select("id", { head: true, count: "exact" }).eq(column, userId);
+          if ((count ?? 0) > 0) {
+            throw new HttpError(422, "BUSINESS_RULE", `该账号仍有 ${count} 条业务记录（${table}），不能删除；请改用“停用”`);
+          }
+        }
+        const { error: profileError } = await db.from("profiles").delete().eq("id", userId);
+        if (profileError) {
+          throw new HttpError(422, "BUSINESS_RULE", "该账号仍有借出、报修、课表等业务记录，不能物理删除；请改用“停用”");
+        }
+        const { error: authError } = await db.auth.admin.deleteUser(userId);
+        if (authError) console.error("[delete-user] auth", userId, authError.message);
+        await writeLog(db, {
+          actor: profile, action: "delete", module: "user", entity: "profile",
+          entityId: userId, detail: { login_no: target.login_no, full_name: target.full_name }, ip: clientIp(req),
+        });
+        return ok({ deleted: true, user_id: userId, auth_deleted: !authError }, requestId);
+      }
+
       default:
         throw new HttpError(400, "VALIDATION_FAILED", `未知 action：${action}`);
     }
