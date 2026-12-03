@@ -24,7 +24,7 @@
     academic: ["dashboard", "assets", "rooms", "loans", "repairs", "schedule", "changes", "attendance", "leave", "tasks", "stats", "logs", "notifications"],
     teacher: ["dashboard", "assets", "rooms", "loans", "repairs", "schedule", "changes", "attendance", "leave", "tasks", "stats", "notifications"],
     counselor: ["dashboard", "leave", "attendance", "notifications"],
-    student: ["dashboard", "schedule", "attendance", "leave", "notifications"],
+    student: ["dashboard", "schedule", "attendance", "leave", "loans", "notifications"],
   };
 
   const NAV = [
