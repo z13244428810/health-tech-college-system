@@ -10,6 +10,8 @@
 
 > 当前仓库中的前端默认运行在**演示模式**（未填写 Supabase 地址与 anon key），无需后端即可点击体验全部页面与关键交互。接入真实 Supabase 后自动切换为真实数据模式。
 
+**在线演示：** https://z13244428810.github.io/health-tech-college-system/
+
 ## 界面预览
 
 | 登录 | 管理员工作台 |
@@ -222,7 +224,8 @@ tsc --noEmit --noCheck --target es2022 --module esnext \
 
 已验证：
 
-- 6 个 SQL 文件通过 PostgreSQL 语法解析（`pglast`），未在真实 Supabase 项目执行
+- `001`–`005` 已在真实 Supabase SQL Editor 执行成功；`006` 首次执行发现 `storage.objects.owner_id`（text）与 `auth.uid()`（uuid）类型不匹配，已改为显式 `::text`，待复跑确认
+- 6 个 SQL 文件同时通过 PostgreSQL 语法解析（`pglast`）
 - 16 个 Edge Functions 与 4 个共享模块通过 TypeScript 语法解析（`tsc --noCheck`，非类型检查）
 - 前端 4 个 JS 文件通过 `node --check`
 - Playwright 遍历管理员 15 个页面、教师 13 个页面、学生 5 个页面，无 console/page error
@@ -230,7 +233,7 @@ tsc --noEmit --noCheck --target es2022 --module esnext \
 
 尚未完成/需在真实环境联调：
 
-- SQL/RLS 未在真实 PostgreSQL 执行，函数行为与并发需在 Supabase 上做集成测试
+- `006` 修复后尚未复跑；数据库函数、RLS 策略与并发扣减仍需在真实 Supabase 上做集成测试
 - 前端真实模式（登录、`hydrate()` 字段映射、Edge 调用）尚未联调，当前以演示模式验收
 - 表格导入前端目前以 CSV 粘贴解析为主，xlsx 需接 SheetJS（后端导入已按表格行处理）
 - 设置页 Logo 目前为本地预览 + `logo_path`，Storage 直传与旧文件清理需联调
