@@ -281,7 +281,8 @@
       h("button", { class: "btn btn-ghost", onclick: () => downloadCsv("资产台账模板.csv", ["品名", "类型", "单价", "数量", "资产编号", "存放位置", "责任人", "购置日期", "保质期", "低库存预警"], []), }, "下载模板"),
       h("button", { class: "btn btn-ghost", onclick: () => A.go("rooms") }, "房间分布"),
       h("button", { class: "btn btn-ghost", onclick: () => exportAssets(A, rows) }, "导出"),
-      A.isAdmin() ? h("button", { class: "btn btn-primary", onclick: () => importAssetsModal(A) }, "导入 / 新增") : null,
+      A.isAdmin() ? h("button", { class: "btn btn-ghost", onclick: () => importAssetsModal(A) }, "批量导入") : null,
+      A.isAdmin() ? h("button", { class: "btn btn-primary", onclick: () => assetForm(A) }, "新增资产") : null,
     ];
 
     const toolbar = filterBar(A, [
@@ -304,7 +305,7 @@
       { title: "单价", align: "right", render: (r) => money(r.unit_price) },
       { title: "总价", align: "right", render: (r) => h("span", { class: "strong mono" }, money(r.total_price ?? (r.unit_price || 0) * (r.quantity || 0))) },
       { title: "预警", render: (r) => r.low_stock ? b("low", "低库存") : h("span", { class: "muted small" }, "正常"), width: "80px" },
-      { title: "", render: (r) => h("button", { class: "btn btn-sm btn-ghost", onclick: () => assetDetail(A, r) }, "详情"), width: "62px" },
+      { title: "", render: (r) => h("div", { class: "flex" }, h("button", { class: "btn btn-sm btn-ghost", onclick: () => assetDetail(A, r) }, "详情"), A.isAdmin() ? h("button", { class: "btn btn-sm btn-ghost", onclick: () => deleteAsset(A, r) }, "删除") : null), width: "130px" },
     ];
 
     return h("div", {},
@@ -346,7 +347,75 @@
           { title: "占比", align: "right", render: (d) => `${Math.round((Number(d.qty || 0) / Math.max(1, Number(r.quantity || 0))) * 100)}%` },
         ], dists, { empty: "暂无房间分布" }),
         A.alert("借出会预占可用量；审批通过后扣减对应房间 qty，整借整还不支持部分归还。", "info")),
-      [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "关闭")]);
+      [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "关闭"),
+       A.isAdmin() ? h("button", { class: "btn btn-danger", onclick: () => { A.closeModal(); deleteAsset(A, r); } }, "删除资产") : null]);
+  }
+
+  function assetForm(A, presetRoomId) {
+    const name = h("input", { class: "input", placeholder: "如 成人护理模型" });
+    const code = h("input", { class: "input", placeholder: "可空，如 ZC-2026-0013" });
+    const category = h("input", { class: "input", placeholder: "如 教学模型" });
+    const spec = h("input", { class: "input", placeholder: "规格型号，可选" });
+    const price = h("input", { class: "input", type: "number", min: "0", step: "0.01", value: "0" });
+    const qty = h("input", { class: "input", type: "number", min: "0", step: "1", value: "1" });
+    const room = h("select", { class: "select" }, selectOptions(A.store.rooms.map((r) => ({ value: r.id, label: `${r.code} ${r.name}` })), presetRoomId || "", "暂不分配房间"));
+    const purchase = h("input", { class: "input", type: "date" });
+    const expiry = h("input", { class: "input", type: "date" });
+    const threshold = h("input", { class: "input", type: "number", min: "0", step: "1", value: "0" });
+    const note = h("input", { class: "input", placeholder: "备注，可选" });
+    A.modal({
+      title: "新增资产", width: "720px",
+      body: h("div", { class: "stack" },
+        A.alert("新增后资产立即进入台账；选择房间时，数量会同步计入该房间。编号留空表示无编号。", "info"),
+        h("div", { class: "grid grid-2" }, field("品名", name), field("资产编号", code)),
+        h("div", { class: "grid grid-2" }, field("类型", category), field("规格型号", spec)),
+        h("div", { class: "grid grid-3" }, field("单价（元）", price), field("数量", qty), field("低库存阈值", threshold)),
+        field("存放房间", room),
+        h("div", { class: "grid grid-2" }, field("购置日期", purchase), field("保质期 / 保修到期", expiry)),
+        field("备注", note)),
+      footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "取消"),
+        h("button", { class: "btn btn-primary", onclick: async () => {
+          const payload = {
+            name: name.value.trim(), code: code.value.trim() || null,
+            category: category.value.trim() || null, spec: spec.value.trim() || null,
+            unit_price: Number(price.value || 0), quantity: Number(qty.value || 0),
+            room_id: room.value || null, purchase_date: purchase.value || null,
+            expiry_date: expiry.value || null, low_stock_threshold: Number(threshold.value || 0),
+            note: note.value.trim() || null,
+          };
+          if (!payload.name) return toast("品名必填", "err");
+          if (!Number.isFinite(payload.unit_price) || payload.unit_price < 0) return toast("单价必须是非负数字", "err");
+          if (!Number.isInteger(payload.quantity) || payload.quantity < 0) return toast("数量必须是非负整数", "err");
+          try {
+            if (A.demo) {
+              const r = A.store.rooms.find((x) => x.id === payload.room_id);
+              A.store.assets.unshift({ id: "asset-" + Date.now(), ...payload, total_price: payload.unit_price * payload.quantity, distributed_qty: payload.room_id ? payload.quantity : 0, undistributed_qty: payload.room_id ? 0 : payload.quantity, room_name: r?.name || null, low_stock: false });
+              if (r) { r.total_qty = (r.total_qty || 0) + payload.quantity; r.total_value = (r.total_value || 0) + payload.unit_price * payload.quantity; }
+              A.demoLog("新增", "资产", `${payload.name} × ${payload.quantity}`);
+              A.closeModal(); A.render(); return toast("资产已新增", "ok");
+            }
+            await A.invoke("asset-admin", { action: "create", asset: payload });
+            await A.hydrate();
+            A.closeModal(); A.render();
+            toast("资产已新增并进入台账", "ok");
+          } catch (e) { toast(A.humanError(e), "err"); }
+        } }, "保存资产")],
+    });
+  }
+
+  function deleteAsset(A, r) {
+    confirm(A, `删除资产「${r.name}」？`, "删除后会从台账和房间分布中移除，操作会留痕。有借出记录的资产不能删除。", async () => {
+      try {
+        if (A.demo) {
+          A.store.assets = A.store.assets.filter((x) => x.id !== r.id);
+          A.demoLog("删除", "资产", r.name);
+          A.render(); return toast("资产已删除", "ok");
+        }
+        await A.invoke("asset-admin", { action: "delete", asset_id: r.id });
+        await A.hydrate();
+        A.render(); toast("资产已删除", "ok");
+      } catch (e) { toast(A.humanError(e), "err"); }
+    }, "确认删除");
   }
 
   function importAssetsModal(A) {
@@ -503,9 +572,28 @@
           { title: "单价", align: "right", render: (x) => money(x.unit_price) },
           { title: "小计", align: "right", render: (x) => money((x.qty_here || 0) * (x.unit_price || 0)) },
           { title: "责任人", render: (x) => x.owner_name || "—" },
+          { title: "", render: (x) => h("button", { class: "btn btn-sm btn-ghost", onclick: () => assetDetail(A, x) }, "详情"), width: "62px" },
         ], rows, { empty: "该房间暂无资产" }),
         h("div", { class: "flex", style: "justify-content:flex-end;font-weight:600" }, `合计：${num(rows.reduce((s, x) => s + Number(x.qty_here || 0), 0))} 件 · ${money(rows.reduce((s, x) => s + Number(x.qty_here || 0) * Number(x.unit_price || 0), 0))}`)),
-      [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "关闭")]);
+      [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "关闭"),
+       A.isAdmin() ? h("button", { class: "btn btn-primary", onclick: () => { A.closeModal(); assetForm(A, r.id); } }, "新增资产") : null,
+       A.isAdmin() ? h("button", { class: "btn btn-ghost", onclick: () => { A.closeModal(); roomForm(A, r); } }, "编辑房间") : null,
+       A.isAdmin() ? h("button", { class: "btn btn-danger", onclick: () => { A.closeModal(); deleteRoom(A, r); } }, "删除房间") : null]);
+  }
+
+  function deleteRoom(A, r) {
+    confirm(A, `删除房间「${r.code} ${r.name}」？`, "房间内仍有资产时不能删除；请先删除或调拨屋内资产。", async () => {
+      try {
+        if (A.demo) {
+          A.store.rooms = A.store.rooms.filter((x) => x.id !== r.id);
+          A.demoLog("删除", "房间", `${r.code} ${r.name}`);
+          A.render(); return toast("房间已删除", "ok");
+        }
+        await A.invoke("room-admin", { action: "delete", from_room_id: r.id });
+        await A.hydrate();
+        A.render(); toast("房间已删除", "ok");
+      } catch (e) { toast(A.humanError(e), "err"); }
+    }, "确认删除");
   }
 
   function roomExport(A, r, rows) {
@@ -522,19 +610,37 @@
     toast("已导出房间汇总（生产含汇总页 + 明细页）", "ok");
   }
 
-  function roomForm(A) {
-    const code = h("input", { class: "input", placeholder: "如 A103" });
-    const name = h("input", { class: "input", placeholder: "房间名称" });
-    const type = h("select", { class: "select" }, selectOptions(["实训室", "教室", "机房", "仓库", "办公室"], "实训室"));
+  function roomForm(A, existing) {
+    const code = h("input", { class: "input", value: existing?.code || "", placeholder: "如 A103" });
+    const name = h("input", { class: "input", value: existing?.name || "", placeholder: "房间名称" });
+    const building = h("input", { class: "input", value: existing?.building || "", placeholder: "如 A栋" });
+    const floor = h("input", { class: "input", value: existing?.floor || "", placeholder: "如 1F" });
+    const type = h("select", { class: "select" }, selectOptions(["实训室", "教室", "机房", "仓库", "办公室"], existing?.room_type || "实训室"));
+    const note = h("input", { class: "input", value: existing?.note || "", placeholder: "备注，可选" });
     A.modal({
-      title: "新增房间", body: h("div", { class: "stack" }, field("房间编号", code), field("房间名称", name), field("房间类型", type)),
+      title: existing ? "编辑房间" : "新增房间", width: "620px",
+      body: h("div", { class: "stack" },
+        h("div", { class: "grid grid-2" }, field("房间编号", code), field("房间名称", name)),
+        h("div", { class: "grid grid-3" }, field("楼栋", building), field("楼层", floor), field("房间类型", type)),
+        field("备注", note),
+        A.alert("编号在在用房间中唯一；房间内已有资产时不能删除房间。", "info")),
       footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "取消"),
-        h("button", { class: "btn btn-primary", onclick: () => {
-          if (!code.value.trim() || !name.value.trim()) return toast("编号与名称必填", "err");
-          A.store.rooms.push({ id: "room-" + Date.now(), code: code.value.trim(), name: name.value.trim(), building: "A栋", floor: "1F", room_type: type.value, total_qty: 0, total_value: 0, asset_kinds: 0 });
-          A.demoLog("新增", "房间", `${code.value} ${name.value}`);
-          A.closeModal(); A.render(); toast("房间已新增", "ok");
-        } }, "保存")],
+        h("button", { class: "btn btn-primary", onclick: async () => {
+          const payload = { code: code.value.trim(), name: name.value.trim(), building: building.value.trim() || null, floor: floor.value.trim() || null, room_type: type.value, note: note.value.trim() || null };
+          if (!payload.code || !payload.name) return toast("编号与名称必填", "err");
+          try {
+            if (A.demo) {
+              if (existing) Object.assign(existing, payload);
+              else A.store.rooms.push({ id: "room-" + Date.now(), ...payload, total_qty: 0, total_value: 0, asset_kinds: 0 });
+              A.demoLog(existing ? "修改" : "新增", "房间", `${payload.code} ${payload.name}`);
+              A.closeModal(); A.render(); return toast(existing ? "房间已更新" : "房间已新增", "ok");
+            }
+            await A.invoke("room-admin", { action: existing ? "update" : "create", room_id: existing?.id, room: payload });
+            await A.hydrate();
+            A.closeModal(); A.render();
+            toast(existing ? "房间已更新" : "房间已新增", "ok");
+          } catch (e) { toast(A.humanError(e), "err"); }
+        } }, existing ? "保存修改" : "保存房间")],
     });
   }
 

@@ -626,7 +626,7 @@
       const [profiles, classes, rooms, assets, loans, repairs, schedules, changes, tasks, notifications, operationLogs, exportLogs] = await Promise.all([
         q("profiles", "id, login_no, full_name, role, class_id, phone, email, is_active, must_change_password"),
         q("classes", "id, name, grade, major"),
-        q("rooms", "id, code, name, building, floor, room_type, owner_id"),
+        q("v_room_summary"),
         q("v_asset_ledger"),
         q("asset_loans", "*"),
         q("asset_repairs", "*"),
