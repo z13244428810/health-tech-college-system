@@ -84,7 +84,7 @@
     repairing: ["维修中", "brand"], pending_confirm: ["待确认", "warn"], closed: ["已关闭", "ok"],
     on_hold: ["已挂起", "gray"], pending_academic: ["待教务审核", "warn"],
     pending_admin: ["待管理员终审", "info"], blocked: ["冻结拦截", "danger"],
-    present: ["出勤", "ok"], late: ["迟到", "warn"], early: ["早退", "warn"],
+    present: ["出勤", "ok"], late: ["迟到", "warn"], early: ["早退", "warn"], early_leave: ["早退", "warn"],
     absent: ["缺勤", "danger"], excused: ["准假", "info"],
     completed: ["已完成", "ok"], in_progress: ["进行中", "info"],
     pending_task: ["待开始", "gray"], overdue_task: ["已逾期", "danger"],
@@ -328,6 +328,8 @@
     async logout() {
       if (!this.demo && this.client) await this.client.auth.signOut();
       localStorage.removeItem("hcs_demo_uid");
+      this.attKey = null;
+      this.attRecords = null;
       this.profile = null;
       this.showAuth(false);
       location.hash = "";
@@ -581,6 +583,29 @@
 
     alert(text, tone = "warn") {
       return h("div", { class: `alert ${tone}` }, h("span", { class: "a-ico" }, tone === "danger" ? "!" : "ⓘ"), h("div", {}, text));
+    },
+
+    async loadAttendance(ui) {
+      if (this.demo || !this.client || !ui.class || !ui.course.trim()) return;
+      const key = `${ui.class}|${ui.date}|${ui.course.trim()}`;
+      if (this.attKey === key) return;
+      this.attKey = key;
+      this.attRecords = null;
+      try {
+        const { data, error } = await this.client.from("attendance_records")
+          .select("student_id,status,note")
+          .eq("class_id", ui.class)
+          .eq("attend_date", ui.date)
+          .eq("course_name", ui.course.trim())
+          .limit(200);
+        if (error) throw error;
+        if (this.attKey !== key) return;
+        this.attRecords = data || [];
+        if (this.route === "attendance") this.render();
+      } catch (e) {
+        console.warn("[attendance]", e.message);
+        if (this.attKey === key) this.attRecords = [];
+      }
     },
 
     /* ---------- 数据 ---------- */

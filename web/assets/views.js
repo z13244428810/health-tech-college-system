@@ -937,36 +937,62 @@
   /* ---------------- 出勤 ---------------- */
   A.views.attendance = function (A) {
     const st = A.store;
-    A.ui.att = A.ui.att || { class: "c1", course: "基础护理学", date: new Date().toISOString().slice(0, 10) };
+    A.ui.att = A.ui.att || { class: "", course: "基础护理学", date: new Date().toISOString().slice(0, 10) };
     const ui = A.ui.att;
+    if (!ui.class || !st.classes.some((c) => c.id === ui.class)) ui.class = st.classes[0]?.id || "";
     const isStudent = A.isStudent();
     if (isStudent) {
       const me = st.roster.find((x) => x.student_id === A.profile.id) || st.roster[0];
       const summary = { present: 18, late: 1, early: 0, absent: 1, excused: 2 };
-      return h("div", {}, page("我的出勤", "仅展示本人记录；请假需另行提交审批"),
+      return h("div", {}, page("我的出勤", "默认记为出勤；迟到、早退、缺勤、准假由教师上报"),
         h("div", { class: "grid grid-4" }, stat("出勤", summary.present, "✓"), stat("迟到", summary.late, "!", "", "warn"), stat("缺勤", summary.absent, "×", "", "danger"), stat("准假", summary.excused, "◔", "", "info")),
         h("div", { class: "card mt-16" }, card("近期记录", table([{ title: "日期", key: "date" }, { title: "课程", key: "course" }, { title: "状态", render: (r) => b(r.status) }, { title: "备注", key: "note" }], [
-          { date: "2026-12-02", course: "基础护理学", status: "present", note: "—" },
+          { date: "2026-12-02", course: "基础护理学", status: "present", note: "默认出勤" },
           { date: "2026-12-01", course: "健康评估", status: "late", note: "迟到 8 分钟" },
           { date: "2026-11-30", course: "基础护理学", status: "excused", note: "病假（已审批）" },
           { date: "2026-11-28", course: "解剖学基础", status: "absent", note: "未签到" },
         ]), { tight: true })));
     }
-    const roster = st.roster;
+
+    const key = `${ui.class}|${ui.date}|${ui.course}`;
+    let roster;
+    if (A.demo) {
+      roster = (st.roster || []).filter((r) => r.class_id === ui.class).map((r) => ({
+        ...r, status: "present", note: "",
+      }));
+      if (!roster.length) roster = (st.roster || []).map((r) => ({ ...r, status: "present", note: "" }));
+    } else {
+      const records = new Map(((A.attKey === key && A.attRecords) || []).map((x) => [x.student_id, x]));
+      roster = (st.users || []).filter((u) => u.role === "student" && u.class_id === ui.class).map((u) => ({
+        student_id: u.id, login_no: u.login_no, full_name: u.full_name, class_id: u.class_id,
+        status: records.get(u.id)?.status || "present",
+        note: records.get(u.id)?.note || "",
+      }));
+    }
+    if (!A.demo) A.loadAttendance(ui);
+
     const summary = {
       present: roster.filter((x) => x.status === "present").length,
       late: roster.filter((x) => x.status === "late").length,
+      early: roster.filter((x) => x.status === "early_leave" || x.status === "early").length,
       absent: roster.filter((x) => x.status === "absent").length,
       excused: roster.filter((x) => x.status === "excused").length,
     };
+    const anomalies = summary.late + summary.early + summary.absent + summary.excused;
+    const pct = roster.length ? Math.round(summary.present / roster.length * 100) : 0;
     const canUpload = A.isTeacher() || A.isAdmin() || (A.isStudent() && (st.grants || []).some((g) => g.student_id === A.profile.id && g.class_id === ui.class));
     return h("div", {},
-      page("出勤记录", "班级 + 课程必填，前后端双重校验；学生上传仅限状态，不得替代请假审批", [
+      page("出勤记录", "默认全班出勤；只上报特殊情况，保存后其余学生按“出勤”入库", [
         canUpload ? h("button", { class: "btn btn-ghost", onclick: () => grantModal(A) }, A.isAdmin() ? "上传白名单" : "查看授权") : null,
         A.isStudent() ? null : h("button", { class: "btn btn-ghost", onclick: () => exportAttendance(A, roster) }, "导出"),
-        canUpload ? h("button", { class: "btn btn-primary", onclick: () => saveAttendance(A) }, "保存本次记录") : null,
+        canUpload ? h("button", { class: "btn btn-primary", disabled: !roster.length || !ui.course.trim(), onclick: () => saveAttendance(A, roster) }, "保存本次记录") : null,
       ]),
-      h("div", { class: "grid grid-4" }, stat("出勤", summary.present, "✓", `${Math.round(summary.present / roster.length * 100)}%`), stat("迟到", summary.late, "!", "需课后提醒", "warn"), stat("缺勤", summary.absent, "×", "联动请假核查", "danger"), stat("准假", summary.excused, "◔", "请假审批通过", "info")),
+      A.alert("默认全部出勤。只需把迟到、早退、缺勤、准假的学生改一下；未修改的学生保存时自动按“出勤”记录。", "info"),
+      h("div", { class: "grid grid-4" },
+        stat("应到", roster.length, "人", "默认全勤"),
+        stat("出勤", summary.present, "✓", `${pct}%`),
+        stat("异常上报", anomalies, "!", "迟到 / 早退 / 缺勤 / 准假", "warn"),
+        stat("缺勤", summary.absent, "×", "重点核查", "danger")),
       h("div", { class: "card mt-16" },
         filterBar(A, [
           h("select", { class: "select", onchange: (e) => { ui.class = e.target.value; A.render(); } }, selectOptions(st.classes.map((c) => ({ value: c.id, label: c.name })), ui.class)),
@@ -974,36 +1000,47 @@
           h("datalist", { id: "att-course" }, [...new Set(st.schedules.map((s) => s.course_name))].map((c) => h("option", { value: c }))),
           h("input", { class: "input", type: "date", value: ui.date, onchange: (e) => { ui.date = e.target.value; A.render(); } }),
           h("span", { class: "spacer" }),
-          canUpload ? h("span", { class: "badge ok" }, "可上传") : h("span", { class: "badge gray" }, "只读"),
+          canUpload ? h("span", { class: "badge ok" }, "可上报") : h("span", { class: "badge gray" }, "只读"),
         ]),
         table([
           { title: "学号", render: (r) => h("span", { class: "mono small" }, r.login_no) },
           { title: "姓名", render: (r) => h("b", {}, r.full_name) },
           { title: "班级", render: () => st.classes.find((c) => c.id === ui.class)?.name || "—" },
           { title: "状态", render: (r) => h("select", { class: "select", style: "padding:4px 8px", disabled: !canUpload, onchange: (e) => { r.status = e.target.value; } },
-            selectOptions([{ value: "present", label: "出勤" }, { value: "late", label: "迟到" }, { value: "early", label: "早退" }, { value: "absent", label: "缺勤" }, { value: "excused", label: "准假" }], r.status)) },
-          { title: "备注", render: (r) => h("input", { class: "input", style: "padding:4px 8px", placeholder: "可选", disabled: !canUpload }) },
-        ], roster, { empty: "该班暂无学生" }),
-        h("div", { class: "table-foot" }, h("span", {}, `课程：${ui.course || "未选择"} · 日期：${ui.date}`), h("span", { class: "badge gray" }, "出勤 / 迟到 / 早退 / 缺勤 / 准假"))),
+            selectOptions([{ value: "present", label: "出勤（默认）" }, { value: "late", label: "迟到" }, { value: "early_leave", label: "早退" }, { value: "absent", label: "缺勤" }, { value: "excused", label: "准假" }], r.status)) },
+          { title: "异常备注", render: (r) => h("input", { class: "input", style: "padding:4px 8px", value: r.note || "", placeholder: "仅异常时填写", disabled: !canUpload, onchange: (e) => { r.note = e.target.value; } }) },
+        ], roster, { empty: "该班暂无学生；请先在“用户与权限”创建学生账号" }),
+        h("div", { class: "table-foot" }, h("span", {}, `课程：${ui.course || "未选择"} · 日期：${ui.date}`), h("span", { class: "badge ok" }, `默认出勤 ${summary.present} 人`), h("span", { class: "badge warn" }, `异常 ${anomalies} 人`))),
       h("div", { class: "grid grid-2 mt-16" },
+        card("上报规则", h("div", { class: "stack small" },
+          h("div", { class: "flex-between" }, h("span", {}, "默认状态"), h("span", { class: "badge ok" }, "出勤")),
+          h("div", { class: "flex-between" }, h("span", {}, "需要手动改"), h("span", { class: "tag" }, "迟到 / 早退 / 缺勤 / 准假")),
+          h("div", { class: "flex-between" }, h("span", {}, "请假已通过"), h("span", { class: "tag" }, "自动准假")),
+          A.alert("同一班级 + 课程 + 日期再次保存会覆盖原记录；未改状态的学生仍按“出勤”。", "info"))),
         card("上传权限", h("div", { class: "stack small" },
-          h("div", { class: "flex-between" }, h("span", {}, "教师上传"), h("span", { class: "badge ok" }, "默认允许")),
+          h("div", { class: "flex-between" }, h("span", {}, "教师上报"), h("span", { class: "badge ok" }, "默认允许")),
           h("div", { class: "flex-between" }, h("span", {}, "学生白名单"), h("span", { class: "badge brand" }, `${(st.grants || []).length} 人`)),
           (st.grants || []).map((g) => h("div", { class: "flex-between" }, h("span", {}, g.student_name || g.student_id), h("span", { class: "tag" }, g.class_name || "本班"))),
-          A.alert("被授权学生上传范围为本人所在班，直接生效无需复核；管理员可随时回收。", "info"))),
-        card("请假联动", h("div", { class: "stack small" },
-          h("div", { class: "flex-between" }, h("span", {}, "待审批请假"), h("b", {}, st.leaves?.filter((x) => x.status === "pending").length || 0)),
-          h("div", { class: "flex-between" }, h("span", {}, "已通过（自动准假）"), h("b", {}, st.leaves?.filter((x) => x.status === "approved").length || 0)),
           h("button", { class: "btn btn-sm btn-ghost", onclick: () => A.go("leave") }, "前往请假审批")))));
   };
 
-  function saveAttendance(A) {
+  function saveAttendance(A, roster) {
+    const ui = A.ui.att;
+    if (!ui.class) return toast("请选择班级", "err");
+    if (!ui.course.trim()) return toast("请填写课程名称", "err");
+    if (!roster.length) return toast("该班暂无学生，请先创建学生账号", "err");
+    const records = roster.map((r) => ({
+      student_id: r.student_id || r.id,
+      status: r.status === "early" ? "early_leave" : (r.status || "present"),
+      note: r.note || null,
+    }));
+    A.attKey = null; A.attRecords = null;
     A.action({
       fn: "attendance-save",
-      body: { class_id: A.ui.att.class, semester_id: "11111111-1111-1111-1111-111111111101", course_name: A.ui.att.course, date: A.ui.att.date, records: A.store.roster.map((r) => ({ student_id: r.student_id, status: r.status })) },
+      body: { class_id: ui.class, semester_id: "11111111-1111-1111-1111-111111111101", course_name: ui.course.trim(), date: ui.date, records },
       demo: () => {},
-      action: "上传", module: "出勤", detail: `${A.ui.att.course} ${A.ui.att.date} ${A.store.roster.length} 人`,
-      success: "出勤记录已保存",
+      action: "上报", module: "出勤", detail: `${ui.course} ${ui.date} 异常 ${records.filter((x) => x.status !== "present").length} 人 / 应到 ${records.length} 人`,
+      success: "已保存：未修改的学生默认出勤",
     });
   }
 
