@@ -583,6 +583,8 @@ create table if not exists public.leave_requests (
   class_id      uuid not null references public.classes (id) on delete cascade,
   start_date    date not null,
   end_date      date not null,
+  start_period  smallint not null default 1 check (start_period between 1 and 10),
+  end_period    smallint not null default 10 check (end_period between 1 and 10),
   leave_type    text not null default 'personal', -- personal / sick / official / other
   reason        text not null,
   attachment    text,
@@ -591,7 +593,8 @@ create table if not exists public.leave_requests (
   decided_at    timestamptz,
   decision_note text,
   created_at    timestamptz not null default now(),
-  check (end_date >= start_date)
+  check (end_date >= start_date),
+  check (end_period >= start_period)
 );
 
 create index if not exists ix_leave_status on public.leave_requests (class_id, status);

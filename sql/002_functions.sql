@@ -1607,7 +1607,8 @@ set search_path = public, pg_temp
 as $$
 begin
   perform public.fn_write_log(new.student_id, 'submit', 'leave', 'leave_request', new.id::text,
-    jsonb_build_object('start', new.start_date, 'end', new.end_date));
+    jsonb_build_object('start', new.start_date, 'end', new.end_date,
+      'start_period', new.start_period, 'end_period', new.end_period));
   perform public.fn_notify(
     coalesce(
       (select counselor_id from public.classes where id = new.class_id),

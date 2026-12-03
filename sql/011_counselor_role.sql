@@ -57,6 +57,7 @@ security definer
 set search_path = public, pg_temp
 as $$
 declare v_l public.leave_requests; v_role public.app_role; v_head uuid; v_counselor uuid;
+  v_all_day boolean; v_pairs text[] := '{}'; v_i int;
 begin
   v_role := public.fn_assert_actor(p_actor, array['admin','academic','teacher','counselor']);
   select * into v_l from public.leave_requests where id = p_leave_id for update;
@@ -76,11 +77,20 @@ begin
        set status = 'approved', approver_id = p_actor, decided_at = now(), decision_note = p_note
      where id = p_leave_id;
 
+    v_all_day := (coalesce(v_l.start_period, 1) <= 1 and coalesce(v_l.end_period, 10) >= 10);
+    for v_i in 1..5 loop
+      if coalesce(v_l.start_period, 1) <= 2 * v_i - 1 and coalesce(v_l.end_period, 10) >= 2 * v_i then
+        v_pairs := v_pairs || ((2 * v_i - 1)::text || '-' || (2 * v_i)::text);
+        v_pairs := v_pairs || ((2 * v_i - 1)::text || '-' || (2 * v_i)::text || '节');
+      end if;
+    end loop;
+
     update public.attendance_records
        set status = 'excused', recorded_by = p_actor, updated_at = now()
      where student_id = v_l.student_id
        and class_id = v_l.class_id
-       and attend_date between v_l.start_date and v_l.end_date;
+       and attend_date between v_l.start_date and v_l.end_date
+       and (v_all_day or period = any(v_pairs));
   else
     update public.leave_requests
        set status = 'rejected', approver_id = p_actor, decided_at = now(), decision_note = p_note
@@ -88,7 +98,8 @@ begin
   end if;
 
   perform public.fn_write_log(p_actor, case when p_approve then 'approve' else 'reject' end,
-    'leave', 'leave_request', p_leave_id::text, jsonb_build_object('note', p_note));
+    'leave', 'leave_request', p_leave_id::text, jsonb_build_object('note', p_note,
+      'start_period', v_l.start_period, 'end_period', v_l.end_period));
   perform public.fn_notify(v_l.student_id,
     case when p_approve then '请假申请已通过' else '请假申请被驳回' end,
     coalesce(p_note, ''), 'leave_decision', 'leave_requests', p_leave_id::text);
@@ -147,15 +158,64 @@ using (
   )
 );
 
--- 请假：辅导员可查看本班
+-- 教师只能在请假有效日期 + 节次内看到对应班级假条
+create or replace function public.fn_leave_teacher_visible(
+  p_class uuid, p_start date, p_end date, p_start_period int, p_end_period int
+) returns boolean
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  with t as (
+    select
+      case when coalesce(p_start_period, 1) <= 2 then time '08:00'
+           when coalesce(p_start_period, 1) <= 4 then time '10:00'
+           when coalesce(p_start_period, 1) <= 6 then time '13:30'
+           when coalesce(p_start_period, 1) <= 8 then time '15:30'
+           else time '18:00' end as ts,
+      case when coalesce(p_end_period, 10) <= 2 then time '09:40'
+           when coalesce(p_end_period, 10) <= 4 then time '11:40'
+           when coalesce(p_end_period, 10) <= 6 then time '15:10'
+           when coalesce(p_end_period, 10) <= 8 then time '17:10'
+           else time '19:40' end as te
+  )
+  select exists (
+    select 1
+    from t
+    join generate_series(p_start::timestamp, p_end::timestamp, interval '1 day') g on true
+    join public.schedules s
+      on s.class_id = p_class and s.teacher_id = auth.uid()
+     and s.weekday = extract(isodow from g)::smallint
+     and s.start_time < t.te and s.end_time > t.ts
+  );
+$$;
+revoke all on function public.fn_leave_teacher_visible(uuid, date, date, int, int) from public;
+grant execute on function public.fn_leave_teacher_visible(uuid, date, date, int, int) to authenticated;
+
+-- 请假：辅导员、班主任和有效期内有课教师可查看
 drop policy if exists leave_select on public.leave_requests;
 create policy leave_select on public.leave_requests
 for select to authenticated
 using (
   public.is_active_user()
   and (
-    public.is_academic()
+    public.is_admin()
+    or public.is_academic()
     or student_id = auth.uid()
-    or (public.current_role() in ('teacher', 'counselor') and class_id in (select public.my_class_ids()))
+    or (public.current_role() = 'counselor' and class_id in (select public.my_class_ids()))
+    or (
+      public.current_role() = 'teacher'
+      and (
+        exists (
+          select 1 from public.classes c
+          where c.id = leave_requests.class_id and c.head_teacher_id = auth.uid()
+        )
+        or public.fn_leave_teacher_visible(
+          leave_requests.class_id, leave_requests.start_date, leave_requests.end_date,
+          leave_requests.start_period, leave_requests.end_period
+        )
+      )
+    )
   )
 );

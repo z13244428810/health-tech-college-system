@@ -833,6 +833,9 @@
         ], rows, { empty: "没有借出记录" })));
   };
 
+  function isRealUuid(v) {
+    return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(v || ""));
+  }
   function canApproveLoan(A, x) {
     return x.status === "pending" && (A.isAdmin() || (x.current_step_id && x.current_approver_id === A.profile.id));
   }
@@ -882,6 +885,7 @@
   }
 
   function loanApprove(A, x) {
+    if (!A.demo && !isRealUuid(x.id)) return toast("这条借出单是旧版本本地记录，未写入后台。请刷新页面，或让借出人重新提交。", "err");
     const canStep = !A.isAdmin() && x.current_step_id && x.current_approver_id === A.profile.id;
     const note = h("textarea", { class: "textarea", placeholder: "审批意见；驳回时必填" });
     const submit = async (approve) => {
@@ -968,6 +972,7 @@
   }
 
   function decideLoan(A, x, status) {
+    if (!A.demo && !isRealUuid(x.id)) return toast("这条借出单是旧版本本地记录，未写入后台。请刷新页面，或让借出人重新提交。", "err");
     const label = "归还";
     confirm(A, "确认归还借出单？", "将恢复对应房间分布，整借整还。", () => {
       A.action({
@@ -1662,6 +1667,12 @@
   }
 
   /* ---------------- 请假 ---------------- */
+  function leavePeriodLabel(start, end) {
+    const a = Number(start || 1), b = Number(end || 10);
+    if (a <= 1 && b >= 10) return "第1-10节（全天）";
+    return `第${a}-${b}节`;
+  }
+
   A.views.leave = function (A) {
     const st = A.store;
     const allLeaves = st.leaves || [];
@@ -1678,7 +1689,7 @@
       return false;
     };
     return h("div", {},
-      page(A.isStudent() ? "我的请假" : "请假审批", A.isCounselor() ? "审批本班学生请假；通过后区间内出勤自动记为“准假”" : "通过后自动把区间内出勤改为“准假”；学生上传不能替代审批", [
+      page(A.isStudent() ? "我的请假" : "请假审批", A.isCounselor() ? "审批本班学生请假；通过后只把有效日期与节次内的出勤记为“准假”" : "审批通过后只联动请假日期与节次内的出勤；学生上传不能替代审批", [
         A.isStudent() && A.can("leave") ? h("button", { class: "btn btn-primary", onclick: () => leaveForm(A) }, "提交请假") : null,
         A.can("attendance") ? h("button", { class: "btn btn-ghost", onclick: () => A.go("attendance") }, "出勤记录") : null,
       ]),
@@ -1692,6 +1703,7 @@
         table([
           { title: "学生", render: (x) => h("div", {}, h("b", {}, x.student_name), h("div", { class: "small muted" }, x.class_name)) },
           { title: "请假区间", render: (x) => `${x.start_date} 至 ${x.end_date}` },
+          { title: "节次", render: (x) => leavePeriodLabel(x.start_period, x.end_period) },
           { title: "事由", key: "reason" },
           { title: "状态", render: (x) => b(x.status) },
           { title: "", render: (x) => h("div", { class: "flex" },
@@ -1707,18 +1719,35 @@
   function leaveForm(A) {
     const start = h("input", { class: "input", type: "date", value: new Date().toISOString().slice(0, 10) });
     const end = h("input", { class: "input", type: "date", value: new Date().toISOString().slice(0, 10) });
+    const startPeriod = h("select", { class: "select" }, selectOptions([
+      { value: 1, label: "第1-2节" }, { value: 3, label: "第3-4节" }, { value: 5, label: "第5-6节" },
+      { value: 7, label: "第7-8节" }, { value: 9, label: "第9-10节" },
+    ], 1));
+    const endPeriod = h("select", { class: "select" }, selectOptions([
+      { value: 2, label: "第1-2节" }, { value: 4, label: "第3-4节" }, { value: 6, label: "第5-6节" },
+      { value: 8, label: "第7-8节" }, { value: 10, label: "第9-10节" },
+    ], 10));
+    startPeriod.addEventListener("change", () => {
+      if (Number(endPeriod.value) < Number(startPeriod.value)) endPeriod.value = String(Number(startPeriod.value) + 1);
+    });
     const reason = h("textarea", { class: "textarea", placeholder: "请假事由" });
     A.modal({
-      title: "提交请假", body: h("div", { class: "stack" }, field("开始日期", start), field("结束日期", end), field("事由", reason)),
+      title: "提交请假", width: "620px",
+      body: h("div", { class: "stack" }, field("开始日期", start), field("结束日期", end),
+        h("div", { class: "grid grid-2" }, field("开始节次", startPeriod), field("结束节次", endPeriod)),
+        A.alert("节次按 1-10 节填写：1-2、3-4、5-6、7-8、9-10 各为一节大课；跨节可连续选择。", "info"),
+        field("事由", reason)),
       footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "取消"),
         h("button", { class: "btn btn-primary", onclick: async () => {
           const text = reason.value.trim();
           if (!text) return toast("请填写请假事由", "err");
           if (!start.value || !end.value) return toast("请选择请假起止日期", "err");
           if (end.value < start.value) return toast("结束日期不能早于开始日期", "err");
+          const sp = Number(startPeriod.value), ep = Number(endPeriod.value);
+          if (!sp || !ep || sp % 2 === 0 || ep % 2 !== 0 || ep < sp) return toast("节次范围不正确", "err");
           if (A.demo) {
-            A.store.leaves.unshift({ id: "lv-" + Date.now(), student_id: A.profile.id, student_name: A.profile.full_name, class_name: A.store.classes.find((c) => c.id === A.profile.class_id)?.name, start_date: start.value, end_date: end.value, reason: text, status: "pending", created_at: new Date().toISOString() });
-            A.demoLog("提交", "请假", `${start.value}-${end.value}`);
+            A.store.leaves.unshift({ id: "lv-" + Date.now(), student_id: A.profile.id, student_name: A.profile.full_name, class_name: A.store.classes.find((c) => c.id === A.profile.class_id)?.name, start_date: start.value, end_date: end.value, start_period: sp, end_period: ep, reason: text, status: "pending", created_at: new Date().toISOString() });
+            A.demoLog("提交", "请假", `${start.value}-${end.value} ${leavePeriodLabel(sp, ep)}`);
             A.closeModal(); A.render(); return toast("请假已提交", "ok");
           }
           if (!A.profile.class_id) return toast("当前账号未分班，请联系管理员", "err");
@@ -1727,6 +1756,8 @@
             class_id: A.profile.class_id,
             start_date: start.value,
             end_date: end.value,
+            start_period: sp,
+            end_period: ep,
             leave_type: "personal",
             reason: text,
             status: "pending",

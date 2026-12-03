@@ -53,7 +53,7 @@ X-Request-Id: <uuid>        # 可选，用于日志串联
 | 7 | `asset-repair-action` | admin / academic / 负责人 / 报修人 | 受理、派单、转派、挂起、完成、确认、关闭、补录关联 | `repair_id`, `action`, `payload` | 新状态、事件 |
 | 8 | `room-admin` | admin / teacher（仅调拨申请） | 房间合并/删除/调拨提交/调拨审批 | `action`, `from_room_id`, `to_room_id`, `items` | 结果 |
 | 9 | `attendance-save` | teacher / 白名单学生 | 出勤上传（调用 `fn_attendance_upsert`） | `class_id`, `semester_id`, `course_name`, `date`, `records` | 写入条数 |
-| 10 | `leave-review` | 班主任 / academic / admin | 请假审批并联动准假 | `leave_id`, `decision`, `note` | 新状态 |
+| 10 | `leave-review` | 班主任 / academic / admin | 请假审批，仅联动日期与节次内的准假 | `leave_id`, `decision`, `note` | 新状态 |
 | 11 | `upload-grant` | admin | 授予/回收学生出勤上传权限 | `student_id`, `class_id`, `grant` | 结果 |
 | 12 | `task-assign` | admin | 单条/批量分配教师任务 | `mode`, `tasks`, `file_name` | 成功数、错误行 |
 | 13 | `task-update` | teacher（本人任务） | 回填任务状态与说明 | `task_id`, `status`, `note` | 新状态 |

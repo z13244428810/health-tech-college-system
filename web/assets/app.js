@@ -390,6 +390,7 @@
       if (/Invalid login credentials/i.test(msg)) return "工号/学号或密码不正确";
       if (/Failed to fetch|NetworkError/i.test(msg)) return "页面已打开，但数据库连接失败（Supabase 不可达）";
       if (/Email not confirmed/i.test(msg)) return "账号邮箱未确认，请联系管理员";
+      if (/non-2xx/i.test(msg)) return "后台返回错误，请刷新页面后重试";
       return msg;
     },
 
@@ -825,7 +826,18 @@
       const { data, error } = await this.client.functions.invoke(name, {
         body: Object.assign({}, body, { actor_uid: this.profile.id }),
       });
-      if (error) throw error;
+      if (error) {
+        let message = error.message || "后台操作失败";
+        try {
+          const ctx = error.context;
+          if (ctx && typeof ctx.clone === "function") {
+            const payload = await ctx.clone().json();
+            message = payload?.error?.message || payload?.message || message;
+          }
+        } catch (_) { /* 保留原始错误 */ }
+        if (/non-2xx/i.test(message)) message = "后台返回错误，请刷新页面后重试";
+        throw new Error(message);
+      }
       if (data && data.error) throw new Error(data.error.message || data.error.code || "操作失败");
       return data;
     },

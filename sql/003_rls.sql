@@ -491,6 +491,47 @@ using (
 );
 -- 无写策略：上传走 fn_attendance_upsert（校验教师/白名单学生）
 
+-- 教师只能在请假有效日期 + 节次内看到对应班级假条（按课表时间重叠判断）
+create or replace function public.fn_leave_teacher_visible(
+  p_class uuid, p_start date, p_end date, p_start_period int, p_end_period int
+) returns boolean
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  with t as (
+    select
+      case
+        when coalesce(p_start_period, 1) <= 2 then time '08:00'
+        when coalesce(p_start_period, 1) <= 4 then time '10:00'
+        when coalesce(p_start_period, 1) <= 6 then time '13:30'
+        when coalesce(p_start_period, 1) <= 8 then time '15:30'
+        else time '18:00'
+      end as ts,
+      case
+        when coalesce(p_end_period, 10) <= 2 then time '09:40'
+        when coalesce(p_end_period, 10) <= 4 then time '11:40'
+        when coalesce(p_end_period, 10) <= 6 then time '15:10'
+        when coalesce(p_end_period, 10) <= 8 then time '17:10'
+        else time '19:40'
+      end as te
+  )
+  select exists (
+    select 1
+    from t
+    join generate_series(p_start::timestamp, p_end::timestamp, interval '1 day') g on true
+    join public.schedules s
+      on s.class_id = p_class
+     and s.teacher_id = auth.uid()
+     and s.weekday = extract(isodow from g)::smallint
+     and s.start_time < t.te
+     and s.end_time > t.ts
+  );
+$$;
+revoke all on function public.fn_leave_teacher_visible(uuid, date, date, int, int) from public;
+grant execute on function public.fn_leave_teacher_visible(uuid, date, date, int, int) to authenticated;
+
 alter table public.leave_requests enable row level security;
 
 drop policy if exists leave_select on public.leave_requests;
@@ -499,9 +540,27 @@ for select to authenticated
 using (
   public.is_active_user()
   and (
-    public.is_academic()
+    public.is_admin()
+    or public.is_academic()
     or student_id = auth.uid()
-    or (public.current_role() in ('teacher', 'counselor') and class_id in (select public.my_class_ids()))
+    or (
+      public.current_role() = 'counselor'
+      and class_id in (select public.my_class_ids())
+    )
+    or (
+      public.current_role() = 'teacher'
+      and (
+        exists (
+          select 1 from public.classes c
+          where c.id = leave_requests.class_id
+            and c.head_teacher_id = auth.uid()
+        )
+        or public.fn_leave_teacher_visible(
+          leave_requests.class_id, leave_requests.start_date, leave_requests.end_date,
+          leave_requests.start_period, leave_requests.end_period
+        )
+      )
+    )
   )
 );
 

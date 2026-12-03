@@ -85,7 +85,7 @@ erDiagram
 | `schedule_freezes` | 冻结 | 粒度 = 学期 + 班级或教师；`change_id` 关联申请 |
 | `schedule_overrides` | 一次性调课结果 | 指定日期的实际安排；不修改模板 |
 | `attendance_records` | 出勤 | `(class_id, course_name, attend_date, student_id)` 唯一；状态五选一 |
-| `leave_requests` | 请假 | 起止日期；审批状态；通过联动出勤 |
+| `leave_requests` | 请假 | 起止日期、1-10 节起止节次；审批状态；通过按日期与节次联动出勤 |
 | `upload_grants` | 出勤上传白名单 | `(student_id, class_id)` 唯一；`is_active` |
 
 ### 3.4 任务与统计
@@ -117,7 +117,7 @@ erDiagram
 | 班级有关联禁止物理删除 | `fn_class_delete_guard` 触发器 |
 | 冻结期禁止改课表 | `fn_schedule_freeze_guard` 触发器（导入/特批都受控） |
 | 调窜课两级审批 | `fn_schedule_change_review` 按状态推进，终审仅 admin |
-| 请假联动出勤 | `fn_leave_decide` 通过后批量改 `excused` |
+| 请假联动出勤 | `fn_leave_decide` 通过后仅把日期与 1-2/3-4/5-6/7-8/9-10 命中节次的出勤改为 `excused` |
 | 出勤上传权限 | `fn_attendance_upsert` 校验教师授课关系或白名单 |
 | 角色不能被前端篡改 | `fn_guard_profile` 触发器 + 无 profiles 角色写策略 |
 
@@ -200,7 +200,8 @@ erDiagram
 | `fn_schedule_conflict_review` | service_role | 冲突放行/驳回（冻结期拒绝） |
 | `fn_schedule_change_review` | service_role | 两级审批 + override + 解冻 |
 | `fn_attendance_upsert` | authenticated RPC | 出勤上传（教师/白名单） |
-| `fn_leave_decide` | service_role | 请假审批 + 联动准假 |
+| `fn_leave_decide` | service_role | 请假审批 + 按日期与节次联动准假 |
+| `fn_leave_teacher_visible` | authenticated | 按教师课表判断请假日期与节次是否重叠 |
 | `fn_upload_grant` | service_role | 授予/回收上传权限 |
 | `fn_scan_task_reminders` | service_role / cron | 临期与逾期提醒 |
 | `fn_scan_loan_overdue` | service_role / cron | 借出逾期 |

@@ -75,7 +75,8 @@ python3 -m http.server 8765
 │   ├── 011_counselor_role.sql       # 辅导员角色、班级辅导员、本班请假审批
 │   ├── 012_attendance_sessions.sql  # 每节课场次、节次、全历史导出
 │   ├── 013_loan_borrower.sql        # 借出人姓名 / 学号持久化
-│   └── 014_loan_approval_steps.sql  # 借出多级审批：管理员随时指定/改派审批人
+│   ├── 014_loan_approval_steps.sql  # 借出多级审批：管理员随时指定/改派审批人
+│   └── 015_leave_periods.sql        # 请假 1-10 节范围与任课教师可见性
 ├── supabase/
 │   ├── config.toml                # CLI 配置（admin-users 关闭网关 JWT）
 │   ├── .env.example               # Edge secrets 模板
@@ -108,6 +109,7 @@ python3 -m http.server 8765
 11. `sql/012_attendance_sessions.sql`（每节课一条场次、节次、近期记录与全历史导出；已有库执行；执行后不要再执行 008）
 12. `sql/013_loan_borrower.sql`（借出记录增加借出人姓名、学号 / 工号字段并回填；已有库执行）
 13. `sql/014_loan_approval_steps.sql`（借出多级审批步骤，管理员可随时指定、改派、追加每一步审批人；已有库执行）
+14. `sql/015_leave_periods.sql`（请假保存 1-10 节起止范围，按 1-2 / 3-4 / 5-6 / 7-8 / 9-10 联动出勤；辅导员审批通过后，有效日期与节次内有课的教师可见；已有库执行）
 
 要求 PostgreSQL 15+。脚本按空库设计，请勿在已有同名对象的库上重复执行。`008` 已废弃，仅保留说明，统一使用 `012`。
 
@@ -199,7 +201,7 @@ window.APP_CONFIG = {
 | `room-admin` | 房间新增、编辑、合并、删除、调拨审批 | 仅 admin 增改删；有资产禁止直接删除；调拨需审批 |
 | `attendance-delete` | 管理员删除考勤场次或单条明细 | 仅 admin；场次级联删除明细；写日志 |
 | `attendance-save` | 每节课考勤场次 + 学生明细 | 教师授课班级或白名单学生；班级+课程+节次必填；同场次覆盖、换节次新增 |
-| `leave-review` | 请假审批与出勤联动 | 通过后区间出勤统一改 `excused` |
+| `leave-review` | 请假审批与出勤联动 | 通过后仅把有效日期与节次内的出勤改为 `excused` |
 | `upload-grant` | 学生上传白名单授予/回收 | 仅 admin；范围限该生所在班 |
 | `task-assign` | 单条/批量任务分配 | 仅 admin；时间与优先级校验 |
 | `task-update` | 教师回填任务状态 | 仅本人任务；状态机校验 |
@@ -214,7 +216,7 @@ window.APP_CONFIG = {
 - **报修**：允许先报修后补台账；补录后按资产编号/房间/报修人匹配回填；SLA 普通 72h、紧急 24h，可配置。
 - **课表**：按学期隔离；冲突判定为同学期 + 同星期 + 时间重叠 + 周次重叠，分别检查班级、教师、教室；冲突行进队列，管理员放行后才写正式课表。
 - **调窜课**：按“具体日期一次性 override”，不改学期模板；提交即冻结“班级+教师”；两级审批（教务 → 管理员）；冻结优先级高于课表导入与冲突特批。
-- **出勤/请假**：一节课 = 学期 + 班级 + 课程 + 日期 + 节次，对应一条 `attendance_sessions` 场次；每个学生状态是一条 `attendance_records` 明细。页面展示最近 40 条场次，导出读取全部历史。请假通过后把区间内出勤统一改为 `excused`；学生上传仅限出勤状态，不能替代请假审批。
+- **出勤/请假**：一节课 = 学期 + 班级 + 课程 + 日期 + 节次，对应一条 `attendance_sessions` 场次；每个学生状态是一条 `attendance_records` 明细。页面展示最近 40 条场次，导出读取全部历史。请假保存 1-10 节起止范围，按 1-2 / 3-4 / 5-6 / 7-8 / 9-10 五个大节联动出勤，审批通过后只把有效日期与节次内的出勤改为 `excused`；学生上传仅限出勤状态，不能替代请假审批。辅导员审批通过后，有效日期与节次内在该班有课的教师可看到假条。
 - **审计**：敏感写由数据库函数在事务内写 `operation_log`，Edge 只在其直接执行的写操作中补写，避免同一操作双写导致统计翻倍；日志保留 6 个月后归档。
 - **导出统计**：以 `export_log` 为唯一事实源；周统计以周一为起点，时区 `Asia/Shanghai`；管理员看全部、教师看本人、学生看本人。
 
@@ -250,7 +252,8 @@ tsc --noEmit --noCheck --target es2022 --module esnext \
 - `008_fix_attendance_jsonb.sql` 已废弃；`012_attendance_sessions.sql` 已在真实项目执行，场次保存、同场次覆盖、近期记录与全历史导出已验证
 - `009_fix_leave_notify_null.sql` 已在真实项目执行；学生提交请假、管理员收到待审批通知已通过线上验收
 - `010_role_permissions.sql` 已在真实项目执行；教师/教务/学生页面权限由管理员在系统内配置
-- 12 个 SQL 文件同时通过 PostgreSQL 语法解析（`pglast`）
+- `015_leave_periods.sql` 已在真实项目执行；节次联动与教师按课表可见性已验证
+- 14 个 SQL 文件同时通过 PostgreSQL 语法解析（`pglast`）
 - 21 个 Edge Functions 与 4 个共享模块通过 TypeScript 语法解析（`tsc --noCheck`，非类型检查）
 - 前端 4 个 JS 文件通过 `node --check`
 - Playwright 遍历管理员 15 个页面、教师 13 个页面、学生 5 个页面，无 console/page error
