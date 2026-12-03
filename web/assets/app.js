@@ -181,6 +181,13 @@
 
     async init() {
       this.store = clone(window.MOCK || {});
+      if (!this.demo) {
+        // 真实模式：未从数据库加载的集合必须为空，不能沿用演示数据
+        this.store.roster = [];
+        this.store.leaves = [];
+        this.store.grants = [];
+        this.store.statsWeekly = [];
+      }
       this.site = Object.assign({}, this.store.site, this.loadSite());
       this.applyBrand();
       document.getElementById("demo-login")?.classList.toggle("hidden", !this.demo);
@@ -288,6 +295,8 @@
         if (pErr) throw pErr;
         if (!profile.is_active) throw new Error("账号已停用，请联系管理员");
         this.setSession(profile);
+        this.myAttLoaded = false;
+        this.myAttendance = [];
         await this.hydrate();
       } catch (e) {
         this.authError(this.humanError(e));
@@ -330,6 +339,8 @@
       localStorage.removeItem("hcs_demo_uid");
       this.attKey = null;
       this.attRecords = null;
+      this.myAttLoaded = false;
+      this.myAttendance = [];
       this.profile = null;
       this.showAuth(false);
       location.hash = "";
@@ -585,6 +596,24 @@
       return h("div", { class: `alert ${tone}` }, h("span", { class: "a-ico" }, tone === "danger" ? "!" : "ⓘ"), h("div", {}, text));
     },
 
+    async loadMyAttendance() {
+      if (this.demo || !this.client || this.myAttLoaded) return;
+      this.myAttLoaded = true;
+      try {
+        const { data, error } = await this.client.from("attendance_records")
+          .select("attend_date,course_name,status,note")
+          .eq("student_id", this.profile.id)
+          .order("attend_date", { ascending: false })
+          .limit(60);
+        if (error) throw error;
+        this.myAttendance = data || [];
+        if (this.route === "attendance") this.render();
+      } catch (e) {
+        console.warn("[my-attendance]", e.message);
+        this.myAttendance = [];
+      }
+    },
+
     async loadAttendance(ui) {
       if (this.demo || !this.client || !ui.class || !ui.course.trim()) return;
       const key = `${ui.class}|${ui.date}|${ui.course.trim()}`;
@@ -623,7 +652,7 @@
           return null;
         }
       };
-      const [profiles, classes, rooms, assets, loans, repairs, schedules, changes, tasks, notifications, operationLogs, exportLogs] = await Promise.all([
+      const [profiles, classes, rooms, assets, loans, repairs, schedules, changes, tasks, leaves, grants, notifications, operationLogs, exportLogs] = await Promise.all([
         q("profiles", "id, login_no, full_name, role, class_id, phone, email, is_active, must_change_password"),
         q("classes", "id, name, grade, major, head_teacher_id", (r) => r.is("deleted_at", null).eq("is_active", true)),
         q("v_room_summary"),
@@ -633,6 +662,8 @@
         q("schedules", "*", (r) => r.limit(500)),
         q("schedule_changes", "*"),
         q("teaching_tasks", "*"),
+        q("leave_requests", "*", (r) => r.order("created_at", { ascending: false }).limit(200)),
+        q("upload_grants", "*"),
         q("notifications", "*", (r) => r.order("created_at", { ascending: false }).limit(30)),
         q("operation_log", "*", (r) => r.order("created_at", { ascending: false }).limit(50)),
         q("export_log", "*", (r) => r.order("created_at", { ascending: false }).limit(50)),
@@ -650,6 +681,10 @@
       apply("schedules", schedules);
       apply("changes", changes);
       apply("tasks", tasks);
+      const pName = (id) => (profiles || []).find((x) => x.id === id)?.full_name || "—";
+      const cName = (id) => (classes || []).find((x) => x.id === id)?.name || "—";
+      apply("leaves", leaves, (l) => ({ ...l, student_name: pName(l.student_id), class_name: cName(l.class_id) }));
+      apply("grants", grants, (g) => ({ ...g, student_name: pName(g.student_id), class_name: cName(g.class_id) }));
       apply("notifications", notifications, (n) => ({ ...n, ref: n.ref_id ? `#/notifications` : "#/notifications" }));
       apply("logs", operationLogs, (l) => ({ ...l, actor_name: l.actor_name || "—", detail: l.detail || l.action }));
       apply("exports", exportLogs);

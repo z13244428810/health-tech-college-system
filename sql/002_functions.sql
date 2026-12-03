@@ -71,6 +71,7 @@ security definer
 set search_path = public, pg_temp
 as $$
 begin
+  if p_user is null then return; end if;
   insert into public.notifications (user_id, title, body, category, ref_table, ref_id)
   values (p_user, p_title, p_body, p_category, p_ref_table, p_ref_id)
   on conflict (user_id, category, ref_id) do nothing;
@@ -1370,7 +1371,9 @@ begin
   perform public.fn_write_log(new.student_id, 'submit', 'leave', 'leave_request', new.id::text,
     jsonb_build_object('start', new.start_date, 'end', new.end_date));
   perform public.fn_notify(
-    (select head_teacher_id from public.classes where id = new.class_id),
+    coalesce(
+      (select head_teacher_id from public.classes where id = new.class_id),
+      (select id from public.profiles where role = 'admin' and is_active order by created_at limit 1)),
     '新的请假申请', '学生请假待审批', 'leave_submitted', 'leave_requests', new.id::text);
   return new;
 end;

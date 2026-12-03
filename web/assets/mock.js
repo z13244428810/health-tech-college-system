@@ -108,10 +108,7 @@
     { id: "t6", title: "实训耗材月度盘点", description: "核对 C101 仓库耗材数量。", assignee_id: "u-teacher2", assignee_name: "李国栋", start_at: at(2, 8), due_at: at(6, 18), priority: "low", status: "pending", effective_status: "pending", class_name: null, course_name: null },
   ];
 
-  const leaves = [
-    { id: "lv1", student_id: "s1", student_name: "陈思远", class_name: "2025级护理1班", start_date: date(-2), end_date: date(-1), reason: "发热就医，附诊断证明", status: "pending", created_at: at(-3, 9) },
-    { id: "lv2", student_id: "s2", student_name: "赵一诺", class_name: "2025级护理1班", start_date: date(-6), end_date: date(-6), reason: "家庭事务", status: "approved", created_at: at(-8, 9) },
-  ];
+  const leaves = [];
 
   const notifications = [
     { id: "n1", title: "借出申请待审批", body: "王雅琴提交了 J202612030001，共 2 件。", category: "loan", ref: "#/loans", audience: ["admin", "academic"], read_at: null, created_at: at(0, 10) },

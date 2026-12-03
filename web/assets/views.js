@@ -1048,16 +1048,21 @@
     if (!ui.class || !st.classes.some((c) => c.id === ui.class)) ui.class = st.classes[0]?.id || "";
     const isStudent = A.isStudent();
     if (isStudent) {
-      const me = st.roster.find((x) => x.student_id === A.profile.id) || st.roster[0];
-      const summary = { present: 18, late: 1, early: 0, absent: 1, excused: 2 };
+      if (!A.demo) A.loadMyAttendance();
+      const records = A.demo ? [
+        { attend_date: "2026-12-02", course_name: "基础护理学", status: "present", note: "默认出勤" },
+        { attend_date: "2026-12-01", course_name: "健康评估", status: "late", note: "迟到 8 分钟" },
+        { attend_date: "2026-11-30", course_name: "基础护理学", status: "excused", note: "病假（已审批）" },
+      ] : (A.myAttendance || []);
+      const summary = {
+        present: records.filter((x) => x.status === "present").length,
+        late: records.filter((x) => x.status === "late").length,
+        absent: records.filter((x) => x.status === "absent").length,
+        excused: records.filter((x) => x.status === "excused").length,
+      };
       return h("div", {}, page("我的出勤", "默认记为出勤；迟到、早退、缺勤、准假由教师上报"),
         h("div", { class: "grid grid-4" }, stat("出勤", summary.present, "✓"), stat("迟到", summary.late, "!", "", "warn"), stat("缺勤", summary.absent, "×", "", "danger"), stat("准假", summary.excused, "◔", "", "info")),
-        h("div", { class: "card mt-16" }, card("近期记录", table([{ title: "日期", key: "date" }, { title: "课程", key: "course" }, { title: "状态", render: (r) => b(r.status) }, { title: "备注", key: "note" }], [
-          { date: "2026-12-02", course: "基础护理学", status: "present", note: "默认出勤" },
-          { date: "2026-12-01", course: "健康评估", status: "late", note: "迟到 8 分钟" },
-          { date: "2026-11-30", course: "基础护理学", status: "excused", note: "病假（已审批）" },
-          { date: "2026-11-28", course: "解剖学基础", status: "absent", note: "未签到" },
-        ]), { tight: true })));
+        h("div", { class: "card mt-16" }, card("已保存的出勤记录", table([{ title: "日期", render: (r) => r.attend_date }, { title: "课程", key: "course_name" }, { title: "状态", render: (r) => b(r.status) }, { title: "备注", render: (r) => r.note || "—" }], records, { empty: "暂无已保存记录；教师上报后显示在这里" }), { tight: true })));
     }
 
     const key = `${ui.class}|${ui.date}|${ui.course}`;
@@ -1183,14 +1188,11 @@
   /* ---------------- 请假 ---------------- */
   A.views.leave = function (A) {
     const st = A.store;
-    st.leaves = st.leaves || [
-      { id: "lv1", student_id: "s1", student_name: "陈思远", class_name: "2025级护理1班", start_date: "2026-12-01", end_date: "2026-12-02", reason: "发热就医，附诊断证明", status: "pending", created_at: new Date().toISOString() },
-      { id: "lv2", student_id: "s2", student_name: "赵一诺", class_name: "2025级护理1班", start_date: "2026-11-27", end_date: "2026-11-27", reason: "家庭事务", status: "approved", created_at: new Date(Date.now() - 5 * 86400000).toISOString() },
-    ];
+    const allLeaves = st.leaves || [];
     A.ui.leave = A.ui.leave || { status: "" };
     const scoped = A.isStudent()
-      ? st.leaves.filter((x) => x.student_id === A.profile.id || x.student_name === A.profile.full_name)
-      : st.leaves;
+      ? allLeaves.filter((x) => x.student_id === A.profile.id || x.student_name === A.profile.full_name)
+      : allLeaves;
     const rows = scoped.filter((x) => !A.ui.leave.status || x.status === A.ui.leave.status);
     return h("div", {},
       page(A.isStudent() ? "我的请假" : "请假审批", "通过后自动把区间内出勤改为“准假”；学生上传不能替代审批", [
@@ -1201,7 +1203,7 @@
         stat("待审批", scoped.filter((x) => x.status === "pending").length, "✓", "", "warn"),
         stat("已通过", scoped.filter((x) => x.status === "approved").length, "◔", "已联动准假", "info"),
         stat("本学期请假人次", scoped.length, "Σ", "含待审批"),
-        stat("请假率", "4.8%", "%", "按出勤记录统计")),
+        stat("审批通过率", scoped.length ? `${Math.round(scoped.filter((x) => x.status === "approved").length / scoped.length * 100)}%` : "0%", "%", "已通过 / 全部请假")),
       h("div", { class: "card mt-16" },
         filterBar(A, [h("select", { class: "select", onchange: (e) => { A.ui.leave.status = e.target.value; A.render(); } }, selectOptions([{ value: "pending", label: "待审批" }, { value: "approved", label: "已通过" }, { value: "rejected", label: "已驳回" }], A.ui.leave.status, "全部状态")), h("span", { class: "spacer" }), h("span", { class: "small muted" }, `共 ${rows.length} 条`)]),
         table([
@@ -1226,11 +1228,29 @@
     A.modal({
       title: "提交请假", body: h("div", { class: "stack" }, field("开始日期", start), field("结束日期", end), field("事由", reason)),
       footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "取消"),
-        h("button", { class: "btn btn-primary", onclick: () => {
-          if (!reason.value.trim()) return toast("请填写请假事由", "err");
-          A.store.leaves.unshift({ id: "lv-" + Date.now(), student_id: A.profile.id, student_name: A.profile.full_name, class_name: A.store.classes.find((c) => c.id === A.profile.class_id)?.name, start_date: start.value, end_date: end.value, reason: reason.value.trim(), status: "pending", created_at: new Date().toISOString() });
-          A.demoLog("提交", "请假", `${start.value}-${end.value}`);
-          A.closeModal(); A.render(); toast("请假已提交", "ok");
+        h("button", { class: "btn btn-primary", onclick: async () => {
+          const text = reason.value.trim();
+          if (!text) return toast("请填写请假事由", "err");
+          if (!start.value || !end.value) return toast("请选择请假起止日期", "err");
+          if (end.value < start.value) return toast("结束日期不能早于开始日期", "err");
+          if (A.demo) {
+            A.store.leaves.unshift({ id: "lv-" + Date.now(), student_id: A.profile.id, student_name: A.profile.full_name, class_name: A.store.classes.find((c) => c.id === A.profile.class_id)?.name, start_date: start.value, end_date: end.value, reason: text, status: "pending", created_at: new Date().toISOString() });
+            A.demoLog("提交", "请假", `${start.value}-${end.value}`);
+            A.closeModal(); A.render(); return toast("请假已提交", "ok");
+          }
+          if (!A.profile.class_id) return toast("当前账号未分班，请联系管理员", "err");
+          const { error } = await A.client.from("leave_requests").insert({
+            student_id: A.profile.id,
+            class_id: A.profile.class_id,
+            start_date: start.value,
+            end_date: end.value,
+            leave_type: "personal",
+            reason: text,
+            status: "pending",
+          });
+          if (error) return toast(A.humanError(error), "err");
+          await A.hydrate();
+          A.closeModal(); A.render(); toast("请假已提交，等待审批", "ok");
         } }, "提交")],
     });
   }
