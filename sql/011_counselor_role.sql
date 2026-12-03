@@ -211,9 +211,12 @@ using (
           select 1 from public.classes c
           where c.id = leave_requests.class_id and c.head_teacher_id = auth.uid()
         )
-        or public.fn_leave_teacher_visible(
-          leave_requests.class_id, leave_requests.start_date, leave_requests.end_date,
-          leave_requests.start_period, leave_requests.end_period
+        or (
+          leave_requests.status = 'approved'
+          and public.fn_leave_teacher_visible(
+            leave_requests.class_id, leave_requests.start_date, leave_requests.end_date,
+            leave_requests.start_period, leave_requests.end_period
+          )
         )
       )
     )
