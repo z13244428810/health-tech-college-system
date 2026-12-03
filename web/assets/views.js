@@ -1181,9 +1181,10 @@
     const rows = st.users.filter((u) => (!ui.role || u.role === ui.role) && (!ui.q || `${u.full_name}${u.login_no}`.toLowerCase().includes(ui.q.toLowerCase())));
     const counts = ["admin", "academic", "teacher", "student"].map((r) => [r, st.users.filter((u) => u.role === r).length]);
     return h("div", {},
-      page("用户与权限", "系统自建账号；管理员可调整角色、停用账号、批量导入师生名单", [
+      page("用户与权限", "系统自建账号；管理员可新建、改资料、改工号、重置密码、停用账号", [
         h("button", { class: "btn btn-ghost", onclick: () => permissionMatrix(A) }, "权限矩阵"),
-        h("button", { class: "btn btn-primary", onclick: () => importUsers(A) }, "批量导入"),
+        h("button", { class: "btn btn-ghost", onclick: () => importUsers(A) }, "批量导入"),
+        h("button", { class: "btn btn-primary", onclick: () => createUser(A) }, "新建账号"),
       ]),
       h("div", { class: "grid grid-4" }, counts.map(([r, c]) => stat(ROLE_NAME(r), c, "♜", "启用账号" + st.users.filter((u) => u.role === r && u.is_active).length))),
       h("div", { class: "card mt-16" },
@@ -1194,7 +1195,7 @@
         ]),
         table([
           { title: "工号 / 学号", render: (u) => h("span", { class: "mono small" }, u.login_no) },
-          { title: "姓名", render: (u) => h("b", {}, u.full_name) },
+          { title: "姓名 / 用户名", render: (u) => h("b", {}, u.full_name) },
           { title: "角色", render: (u) => roleBadge(u.role) },
           { title: "班级", render: (u) => u.class_id ? st.classes.find((c) => c.id === u.class_id)?.name || "—" : "—" },
           { title: "状态", render: (u) => b(u.is_active ? "active" : "inactive") },
@@ -1233,8 +1234,100 @@
 
   function userDetail(A, u) {
     openDetail(A, `${u.full_name} · 用户详情`, h("div", { class: "stack" }, detailGrid([["工号 / 学号", u.login_no], ["姓名", u.full_name], ["角色", roleBadge(u.role)], ["班级", u.class_id ? A.store.classes.find((c) => c.id === u.class_id)?.name : "—"], ["手机", u.phone], ["邮箱", u.email], ["状态", b(u.is_active ? "active" : "inactive")], ["首次改密", u.must_change_password ? "待完成" : "已完成"]]),
-      A.alert("账号由 Supabase Auth 管理；密码重置与角色调整通过 admin-users Edge Function 执行。", "info")),
-    [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "关闭")]);
+      A.alert("姓名、工号/学号与手机号可随时修改；修改工号后，下次登录请使用新工号。", "info")),
+    [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "关闭"),
+     h("button", { class: "btn btn-ghost", onclick: () => { A.closeModal(); resetUserPassword(A, u); } }, "重置密码"),
+     h("button", { class: "btn btn-primary", onclick: () => { A.closeModal(); editUser(A, u); } }, "编辑资料")]);
+  }
+
+  function credentialModal(A, title, rows) {
+    A.modal({
+      title, width: "560px",
+      body: h("div", { class: "stack" },
+        A.alert("临时密码只显示这一次，请立即转交本人；首次登录会强制修改。", "warn"),
+        detailGrid(rows)),
+      footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "关闭"),
+        h("button", { class: "btn btn-primary", onclick: async () => {
+          const text = rows.map(([k, v]) => `${k}：${v}`).join("\n");
+          try { await navigator.clipboard.writeText(text); toast("账号信息已复制", "ok"); }
+          catch { toast("复制失败，请手动记录", "err"); }
+        } }, "复制账号信息")],
+    });
+  }
+
+  function createUser(A) {
+    const name = h("input", { class: "input", placeholder: "如 张敏" });
+    const login = h("input", { class: "input", placeholder: "如 T2026003 / S2025003" });
+    const phone = h("input", { class: "input", placeholder: "可选" });
+    const role = h("select", { class: "select" }, selectOptions([{ value: "admin", label: "管理员" }, { value: "academic", label: "教务" }, { value: "teacher", label: "教师" }, { value: "student", label: "学生" }], "teacher"));
+    const cls = h("select", { class: "select" }, selectOptions(A.store.classes.map((c) => ({ value: c.id, label: c.name })), "", "学生必选"));
+    A.modal({
+      title: "新建账号", width: "600px",
+      body: h("div", { class: "stack" },
+        A.alert("工号/学号即登录名，3–32 位字母、数字、下划线或短横线；创建后可在用户详情修改。", "info"),
+        field("姓名 / 用户名", name), field("工号 / 学号", login),
+        h("div", { class: "grid grid-2" }, field("角色", role), field("班级（仅学生）", cls)),
+        field("手机号", phone)),
+      footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "取消"),
+        h("button", { class: "btn btn-primary", onclick: async () => {
+          const payload = { login_no: login.value.trim(), full_name: name.value.trim(), role: role.value, class_id: role.value === "student" ? cls.value : null, phone: phone.value.trim() || null };
+          if (!payload.full_name || payload.full_name.length < 2) return toast("请输入至少 2 个字的姓名", "err");
+          if (!/^[A-Za-z0-9_-]{3,32}$/.test(payload.login_no)) return toast("工号/学号需为 3–32 位字母、数字、下划线或短横线", "err");
+          if (payload.role === "student" && !payload.class_id) return toast("学生账号必须选择班级", "err");
+          try {
+            if (A.demo) {
+              A.store.users.push({ id: "user-" + Date.now(), ...payload, email: `${payload.login_no.toLowerCase()}@health.local`, is_active: true, must_change_password: true });
+              A.demoLog("新建", "用户", `${payload.full_name} · ${payload.login_no}`);
+              A.closeModal(); A.render(); return credentialModal(A, "账号已创建（演示）", [["姓名", payload.full_name], ["工号/学号", payload.login_no], ["临时密码", "demo123"]]);
+            }
+            const res = await A.invoke("admin-users", { action: "create", user: payload });
+            await A.hydrate();
+            A.closeModal(); A.render();
+            credentialModal(A, "账号已创建", [["姓名", payload.full_name], ["工号/学号", res.data.user.login_no], ["临时密码", res.data.user.temp_password]]);
+          } catch (e) { toast(A.humanError(e), "err"); }
+        } }, "创建账号")],
+    });
+  }
+
+  function editUser(A, u) {
+    const name = h("input", { class: "input", value: u.full_name });
+    const login = h("input", { class: "input", value: u.login_no });
+    const phone = h("input", { class: "input", value: u.phone || "" });
+    A.modal({
+      title: `编辑资料 · ${u.full_name}`, width: "560px",
+      body: h("div", { class: "stack" },
+        A.alert("改工号会同步更改登录邮箱；保存后本人下次登录必须使用新工号。", "warn"),
+        field("姓名 / 用户名", name), field("工号 / 学号", login), field("手机号", phone)),
+      footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "取消"),
+        h("button", { class: "btn btn-primary", onclick: async () => {
+          const payload = { full_name: name.value.trim(), login_no: login.value.trim(), phone: phone.value.trim() || null };
+          if (payload.full_name.length < 2) return toast("姓名至少 2 个字", "err");
+          if (!/^[A-Za-z0-9_-]{3,32}$/.test(payload.login_no)) return toast("工号/学号需为 3–32 位字母、数字、下划线或短横线", "err");
+          try {
+            if (A.demo) {
+              Object.assign(u, payload); A.demoLog("修改", "用户", `${u.full_name} · ${u.login_no}`);
+              A.closeModal(); A.render(); return toast("资料已更新", "ok");
+            }
+            const self = u.id === A.profile.id;
+            const res = await A.invoke("admin-users", { action: self ? "update_self" : "update_user", user_id: u.id, user: payload });
+            if (self) Object.assign(A.profile, payload);
+            await A.hydrate();
+            A.closeModal(); A.render();
+            toast(`资料已更新${self ? "；下次登录请使用新工号" : ""}`, "ok");
+          } catch (e) { toast(A.humanError(e), "err"); }
+        } }, "保存")],
+    });
+  }
+
+  function resetUserPassword(A, u) {
+    confirm(A, `重置 ${u.full_name} 的密码？`, "系统会生成新的临时密码，原密码立即失效；对方下次登录必须改密。", async () => {
+      try {
+        if (A.demo) return credentialModal(A, "密码已重置（演示）", [["姓名", u.full_name], ["工号/学号", u.login_no], ["临时密码", "demo123"]]);
+        const res = await A.invoke("admin-users", { action: "reset_password", user_id: u.id });
+        await A.hydrate();
+        credentialModal(A, "密码已重置", [["姓名", u.full_name], ["工号/学号", u.login_no], ["临时密码", res.data.temp_password]]);
+      } catch (e) { toast(A.humanError(e), "err"); }
+    }, "生成新密码");
   }
 
   function toggleUser(A, u) {
@@ -1245,24 +1338,52 @@
 
   function importUsers(A) {
     A.modal({
-      title: "批量导入师生名单", width: "720px",
-      body: h("div", { class: "stack" }, A.alert("字段：工号/学号、姓名、角色、班级。首次登录强制改密；导入后生成报告，错误行可下载。", "info"),
+      title: "批量导入师生名单", width: "760px",
+      body: h("div", { class: "stack" }, A.alert("字段：工号/学号、姓名、角色、班级。角色可填 admin/academic/teacher/student 或 管理员/教务/教师/学生；学生必须匹配已有班级。", "info"),
         h("div", { class: "flex" }, h("button", { class: "btn btn-ghost", onclick: () => downloadCsv("用户导入模板.csv", ["工号学号", "姓名", "角色", "班级"], []) }, "下载模板")),
         h("textarea", { class: "textarea", id: "user-import", placeholder: "T2026003,张敏,teacher,2025级护理1班\nS2025003,刘洋,student,2025级护理1班" })),
       footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "取消"),
-        h("button", { class: "btn btn-primary", onclick: () => {
+        h("button", { class: "btn btn-primary", onclick: async () => {
           const text = document.getElementById("user-import").value.trim();
           if (!text) return toast("请粘贴名单", "err");
-          const rows = parseCsv(text);
-          const added = [];
-          rows.forEach((r, i) => {
-            const [login_no, full_name, role, cls] = r.map((x) => String(x || "").trim());
-            if (!login_no || !full_name || !["admin", "academic", "teacher", "student"].includes(role)) return;
-            added.push({ id: "imp-user-" + Date.now() + i, login_no, full_name, role, class_id: A.store.classes.find((c) => c.name === cls)?.id || null, is_active: true, must_change_password: true });
-          });
-          A.store.users.push(...added);
-          A.demoLog("导入", "用户", `${added.length} 人`);
-          A.closeModal(); A.render(); toast(`已导入 ${added.length} 人，首次登录需改密`, "ok");
+          const roleMap = { "管理员": "admin", "教务": "academic", "教师": "teacher", "学生": "student" };
+          const rows = parseCsv(text).map((r) => {
+            const [login_no, full_name, roleRaw, cls] = r.map((x) => String(x || "").trim());
+            const role = roleMap[roleRaw] || roleRaw;
+            return { login_no, full_name, role, class_id: cls ? (A.store.classes.find((c) => c.name === cls)?.id || null) : null };
+          }).filter((r) => r.login_no && r.full_name);
+          if (!rows.length) return toast("没有可导入的有效行", "err");
+          try {
+            if (A.demo) {
+              const added = [];
+              rows.forEach((r, i) => {
+                if (!["admin", "academic", "teacher", "student"].includes(r.role)) return;
+                added.push({ id: "imp-user-" + Date.now() + i, ...r, email: `${r.login_no.toLowerCase()}@health.local`, is_active: true, must_change_password: true });
+              });
+              A.store.users.push(...added);
+              A.demoLog("导入", "用户", `${added.length} 人`);
+              A.closeModal(); A.render(); return toast(`已导入 ${added.length} 人，首次登录需改密`, "ok");
+            }
+            const res = await A.invoke("admin-users", { action: "batch", rows });
+            await A.hydrate();
+            A.closeModal(); A.render();
+            const d = res.data;
+            const createdRows = (d.created || []).map((x) => [x.login_no, x.temp_password]);
+            A.modal({
+              title: `导入完成：成功 ${d.success} / 失败 ${d.failed}`, width: "720px",
+              body: h("div", { class: "stack" },
+                d.failed ? A.alert(`有 ${d.failed} 行未导入，请按报告修正后重试。`, "warn") : A.alert("全部导入成功。临时密码只显示这一次。", "ok"),
+                createdRows.length ? table([
+                  { title: "工号/学号", key: "0" },
+                  { title: "临时密码", key: "1" },
+                ], createdRows.map((r) => ({ 0: r[0], 1: r[1] }))) : null,
+                (d.errors || []).length ? table([
+                  { title: "行号", key: "row_no" }, { title: "工号/学号", key: "login_no" }, { title: "原因", key: "error" },
+                ], d.errors) : null),
+              footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "关闭"),
+                h("button", { class: "btn btn-primary", onclick: () => downloadCsv("导入结果.csv", ["工号学号", "临时密码"], createdRows) }, "下载账号密码")],
+            });
+          } catch (e) { toast(A.humanError(e), "err"); }
         } }, "开始导入")],
     });
   }

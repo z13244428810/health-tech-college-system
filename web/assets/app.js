@@ -197,6 +197,7 @@
         if (btn) this.loginDemo(btn.dataset.demoUid);
       });
       document.getElementById("logout-btn").addEventListener("click", () => this.logout());
+      document.getElementById("pwd-btn").addEventListener("click", () => this.openPassword());
       document.getElementById("menu-btn").addEventListener("click", () => {
         document.getElementById("sidebar").classList.toggle("open");
       });
@@ -352,6 +353,44 @@
       if (/Failed to fetch|NetworkError/i.test(msg)) return "网络不可用，请检查 Supabase 配置";
       if (/Email not confirmed/i.test(msg)) return "账号邮箱未确认，请联系管理员";
       return msg;
+    },
+
+    openPassword() {
+      if (!this.profile) return;
+      const oldPwd = h("input", { class: "input", type: "password", placeholder: "当前密码", id: "cur-pwd" });
+      const pwd = h("input", { class: "input", type: "password", placeholder: "至少 8 位，含字母与数字", id: "new-pwd" });
+      const pwd2 = h("input", { class: "input", type: "password", placeholder: "再次输入", id: "new-pwd2" });
+      this.modal({
+        title: "修改登录密码",
+        body: h("div", { class: "stack" },
+          h("div", { class: "alert info" }, h("span", { class: "a-ico" }, "ⓘ"), h("div", {}, `当前账号：${this.profile.full_name} · ${this.profile.login_no}`)),
+          h("div", { class: "field" }, h("label", {}, "当前密码"), oldPwd),
+          h("div", { class: "field" }, h("label", {}, "新密码"), pwd),
+          h("div", { class: "field" }, h("label", {}, "确认新密码"), pwd2),
+        ),
+        footer: [
+          h("button", { class: "btn btn-ghost", onclick: () => this.closeModal() }, "取消"),
+          h("button", { class: "btn btn-primary", onclick: async () => {
+            const cur = oldPwd.value, a = pwd.value, b = pwd2.value;
+            if (!cur) return this.toast("请输入当前密码", "err");
+            if (a.length < 8 || !/[A-Za-z]/.test(a) || !/\d/.test(a)) return this.toast("新密码至少 8 位且包含字母与数字", "err");
+            if (a !== b) return this.toast("两次输入不一致", "err");
+            if (a === cur) return this.toast("新密码不能与当前密码相同", "err");
+            if (this.demo) return this.toast("演示模式：密码已更新", "ok");
+            try {
+              const email = this.profile.email || `${this.profile.login_no.toLowerCase()}@${CFG.AUTH_EMAIL_DOMAIN}`;
+              const { error: checkError } = await this.client.auth.signInWithPassword({ email, password: cur });
+              if (checkError) throw new Error("当前密码不正确");
+              const { error } = await this.client.auth.updateUser({ password: a });
+              if (error) throw error;
+              this.closeModal();
+              this.toast("密码已更新，下次登录请使用新密码", "ok");
+            } catch (e) {
+              this.toast(this.humanError(e), "err");
+            }
+          } }, "保存新密码"),
+        ],
+      });
     },
 
     forcePasswordChange() {

@@ -58,7 +58,7 @@ async function createOne(
   const role = normalizeRole(input.role ?? "student");
   if (role === "student") assert(input.class_id, "学生账号必须指定班级");
 
-  const { data: existing } = await db.from("profiles").select("id").eq("login_no", loginNo).maybeSingle();
+  const { data: existing } = await db.from("profiles").select("id").ilike("login_no", loginNo).maybeSingle();
   if (existing) throw new HttpError(409, "CONFLICT", `工号/学号 ${loginNo} 已存在`);
 
   const password = tempPassword();
@@ -92,6 +92,62 @@ async function createOne(
   return { login_no: loginNo, user_id: data.user.id, temp_password: password };
 }
 
+async function updateOne(
+  db: ReturnType<typeof serviceClient>,
+  userId: string,
+  input: UserInput,
+): Promise<{ user_id: string; login_no: string; full_name: string }> {
+  assert(userId, "缺少 user_id");
+  const loginNo = normalizeLoginNo(input.login_no);
+  const fullName = typeof input.full_name === "string" ? input.full_name.trim() : "";
+  assert(fullName.length >= 2 && fullName.length <= 40, "姓名需为 2-40 字");
+  const phone = typeof input.phone === "string" && input.phone.trim() ? input.phone.trim() : null;
+  assert(!phone || phone.length <= 20, "手机号过长");
+
+  const { data: current, error: readError } = await db.from("profiles")
+    .select("id, login_no, full_name, email, role")
+    .eq("id", userId)
+    .maybeSingle();
+  if (readError) throw new HttpError(500, "INTERNAL", "读取账号失败");
+  if (!current) throw new HttpError(404, "NOT_FOUND", "用户不存在");
+
+  const loginChanged = loginNo.toLowerCase() !== String(current.login_no).toLowerCase();
+  if (loginChanged) {
+    const { data: duplicate } = await db.from("profiles")
+      .select("id").neq("id", userId).ilike("login_no", loginNo).maybeSingle();
+    if (duplicate) throw new HttpError(409, "CONFLICT", `工号/学号 ${loginNo} 已存在`);
+  }
+
+  const email = emailFor(loginNo);
+  if (loginChanged || fullName !== current.full_name) {
+    const { error: authError } = await db.auth.admin.updateUserById(userId, {
+      ...(loginChanged ? { email, email_confirm: true } : {}),
+      user_metadata: { login_no: loginNo, full_name: fullName, role: current.role },
+    });
+    if (authError) throw new HttpError(400, "VALIDATION_FAILED", authError.message);
+  }
+
+  const { error: profileError } = await db.from("profiles").update({
+    login_no: loginNo,
+    full_name: fullName,
+    email,
+    phone,
+  }).eq("id", userId);
+
+  if (profileError) {
+    if (loginChanged) {
+      await db.auth.admin.updateUserById(userId, {
+        email: current.email || emailFor(current.login_no),
+        email_confirm: true,
+        user_metadata: { login_no: current.login_no, full_name: current.full_name, role: current.role },
+      }).catch(() => {});
+    }
+    throw new HttpError(400, "VALIDATION_FAILED", `资料更新失败：${profileError.message}`);
+  }
+
+  return { user_id: userId, login_no: loginNo, full_name: fullName };
+}
+
 Deno.serve((req) =>
   handle(req, async (req, requestId) => {
     const body = await readJson<Record<string, unknown>>(req);
@@ -118,10 +174,31 @@ Deno.serve((req) =>
       return ok({ user: created }, requestId);
     }
 
+    // 本人维护姓名/工号/手机号：任意已改密角色可用
+    if (action === "update_self") {
+      const { profile, db } = await requireUser(req);
+      assertActor(body.actor_uid, profile);
+      const updated = await updateOne(db, profile.id, (body.user ?? {}) as UserInput);
+      await writeLog(db, {
+        actor: profile, action: "update_self", module: "user", entity: "profile",
+        entityId: profile.id, detail: { login_no: updated.login_no }, ip: clientIp(req),
+      });
+      return ok({ user: updated }, requestId);
+    }
+
     const { profile, db } = await requireUser(req, ["admin"]);
     assertActor(body.actor_uid, profile);
 
     switch (action) {
+      case "update_user": {
+        const updated = await updateOne(db, String(body.user_id ?? ""), (body.user ?? {}) as UserInput);
+        await writeLog(db, {
+          actor: profile, action: "update_user", module: "user", entity: "profile",
+          entityId: updated.user_id, detail: { login_no: updated.login_no }, ip: clientIp(req),
+        });
+        return ok({ user: updated }, requestId);
+      }
+
       case "create": {
         const created = await createOne(db, (body.user ?? {}) as UserInput);
         await writeLog(db, {
