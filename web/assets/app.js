@@ -688,9 +688,11 @@
           this.toast(opts.success || "操作成功", "ok");
           this.render();
         }
+        return true;
       } catch (e) {
         console.error(e);
         this.toast(this.humanError(e), "err");
+        return false;
       }
     },
 

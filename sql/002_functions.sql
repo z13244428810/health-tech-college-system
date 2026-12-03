@@ -1098,7 +1098,7 @@ security definer
 set search_path = public, pg_temp
 as $$
 declare
-  v_role public.app_role; v_item record; v_source text := 'teacher'; v_count int := 0; v_status text;
+  v_role public.app_role; v_item jsonb; v_source text := 'teacher'; v_count int := 0; v_status text;
 begin
   if auth.uid() is null then
     if not p_service then
@@ -1124,7 +1124,7 @@ begin
     v_source := 'granted_student';
   end if;
 
-  for v_item in select * from jsonb_array_elements(p_records)
+  for v_item in select value from jsonb_array_elements(p_records)
   loop
     v_status := v_item ->> 'status';
     if v_status not in ('present','late','early_leave','absent','excused') then
@@ -1136,7 +1136,7 @@ begin
     end if;
   end loop;
 
-  for v_item in select * from jsonb_array_elements(p_records)
+  for v_item in select value from jsonb_array_elements(p_records)
   loop
     insert into public.attendance_records
       (semester_id, class_id, course_name, attend_date, student_id, status, source, recorded_by, note)

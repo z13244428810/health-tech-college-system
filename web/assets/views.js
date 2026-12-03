@@ -1035,13 +1035,14 @@
       note: r.note || null,
     }));
     A.attKey = null; A.attRecords = null;
-    A.action({
+    const done = A.action({
       fn: "attendance-save",
       body: { class_id: ui.class, semester_id: "11111111-1111-1111-1111-111111111101", course_name: ui.course.trim(), date: ui.date, records },
       demo: () => {},
       action: "上报", module: "出勤", detail: `${ui.course} ${ui.date} 异常 ${records.filter((x) => x.status !== "present").length} 人 / 应到 ${records.length} 人`,
       success: "已保存：未修改的学生默认出勤",
     });
+    done.then((ok) => { if (ok && !A.demo) { A.attKey = null; A.attRecords = null; A.loadAttendance(ui); } });
   }
 
   function grantModal(A) {
