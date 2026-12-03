@@ -2978,18 +2978,18 @@ with check (
 drop policy if exists attachments_select_own on storage.objects;
 create policy attachments_select_own on storage.objects
 for select to authenticated
-using (bucket_id = &#x27;attachments&#x27; and owner_id = auth.uid());
+using (bucket_id = &#x27;attachments&#x27; and owner_id = auth.uid()::text);
 
 drop policy if exists attachments_update_own on storage.objects;
 create policy attachments_update_own on storage.objects
 for update to authenticated
-using (bucket_id = &#x27;attachments&#x27; and owner_id = auth.uid())
-with check (bucket_id = &#x27;attachments&#x27; and owner_id = auth.uid());
+using (bucket_id = &#x27;attachments&#x27; and owner_id = auth.uid()::text)
+with check (bucket_id = &#x27;attachments&#x27; and owner_id = auth.uid()::text);
 
 drop policy if exists attachments_delete_own on storage.objects;
 create policy attachments_delete_own on storage.objects
 for delete to authenticated
-using (bucket_id = &#x27;attachments&#x27; and owner_id = auth.uid());
+using (bucket_id = &#x27;attachments&#x27; and owner_id = auth.uid()::text);
 
 -- 管理员可读取全部附件元数据（实际下载仍建议走签名 URL）
 drop policy if exists attachments_select_admin on storage.objects;
