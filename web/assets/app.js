@@ -740,13 +740,15 @@
           return null;
         }
       };
-      const [semester, profiles, classes, rooms, assets, loans, repairs, schedules, changes, tasks, leaves, grants, notifications, operationLogs, exportLogs, exportWeekly, operationWeekly, moduleDistribution] = await Promise.all([
+      const [semester, profiles, classes, rooms, assets, loans, loanItems, loanSteps, repairs, schedules, changes, tasks, leaves, grants, notifications, operationLogs, exportLogs, exportWeekly, operationWeekly, moduleDistribution] = await Promise.all([
         q("semesters", "id, name, is_current", (r) => r.eq("is_current", true).maybeSingle()),
         q("profiles", "id, login_no, full_name, role, class_id, phone, email, is_active, must_change_password"),
         q("classes", "id, name, grade, major, head_teacher_id, counselor_id", (r) => r.is("deleted_at", null).eq("is_active", true)),
         q("v_room_summary"),
         q("v_asset_ledger"),
         q("asset_loans", "*"),
+        q("asset_loan_items", "*"),
+        q("asset_loan_steps", "*"),
         q("asset_repairs", "*"),
         q("schedules", "*", (r) => r.limit(500)),
         q("schedule_changes", "*"),
@@ -770,13 +772,34 @@
       apply("classes", classes);
       apply("rooms", rooms);
       apply("assets", assets);
-      apply("loans", loans);
       apply("repairs", repairs);
       apply("schedules", schedules);
       apply("changes", changes);
       apply("tasks", tasks);
       const pName = (id) => (profiles || []).find((x) => x.id === id)?.full_name || "—";
+      const pLogin = (id) => (profiles || []).find((x) => x.id === id)?.login_no || "—";
       const cName = (id) => (classes || []).find((x) => x.id === id)?.name || "—";
+      const roomOf = (id) => (rooms || []).find((x) => x.id === id);
+      const assetOf = (id) => (assets || []).find((x) => x.id === id);
+      apply("loans", loans, (l) => {
+        const steps = (loanSteps || []).filter((st) => st.loan_id === l.id).sort((a, b) => Number(a.step_no) - Number(b.step_no)).map((st) => ({ ...st, approver_name: pName(st.approver_id) }));
+        const current = steps.find((st) => st.status === "pending");
+        const items = (loanItems || []).filter((i) => i.loan_id === l.id).map((i) => ({ ...i, name: assetOf(i.asset_id)?.name || "—", available: null }));
+        return {
+          ...l,
+          applicant_name: pName(l.applicant_id),
+          borrower_name: l.borrower_name || pName(l.applicant_id),
+          borrower_no: l.borrower_no || pLogin(l.applicant_id),
+          room_name: roomOf(l.room_id) ? `${roomOf(l.room_id).code} ${roomOf(l.room_id).name}` : "—",
+          items,
+          total_qty: items.reduce((sum, i) => sum + Number(i.qty || 0), 0),
+          steps,
+          current_step_id: current?.id || null,
+          current_step_no: current?.step_no || null,
+          current_approver_id: current?.approver_id || null,
+          current_approver_name: current ? pName(current.approver_id) : null,
+        };
+      });
       apply("leaves", leaves, (l) => ({ ...l, student_name: pName(l.student_id), class_name: cName(l.class_id) }));
       apply("grants", grants, (g) => ({ ...g, student_name: pName(g.student_id), class_name: cName(g.class_id) }));
       apply("notifications", notifications, (n) => ({ ...n, ref: n.ref_id ? `#/notifications` : "#/notifications" }));

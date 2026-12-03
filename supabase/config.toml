@@ -88,3 +88,9 @@ verify_jwt = true
 
 [functions.attendance-delete]
 verify_jwt = true
+
+[functions.asset-loan-request]
+verify_jwt = true
+
+[functions.asset-loan-step]
+verify_jwt = true

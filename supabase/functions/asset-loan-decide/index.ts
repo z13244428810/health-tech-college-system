@@ -4,7 +4,7 @@ import { requireUser, assertActor } from "../_shared/auth.ts";
 
 Deno.serve((req) =>
   handle(req, async (req, requestId) => {
-    const { profile, db } = await requireUser(req, ["admin"]);
+    const { profile, db } = await requireUser(req);
     const body = await readJson<{
       actor_uid?: string;
       loan_id?: string;
@@ -25,6 +25,7 @@ Deno.serve((req) =>
       return ok(returned, requestId);
     }
 
+    if (profile.role !== "admin") throw new HttpError(403, "FORBIDDEN", "仅管理员可直接通过 / 驳回借出申请");
     const { data, error } = await db.rpc("fn_loan_decide", {
       p_actor: profile.id,
       p_loan_id: body.loan_id,

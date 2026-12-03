@@ -807,58 +807,184 @@
     const actions = [h("button", { class: "btn btn-ghost", onclick: () => loanForm(A) }, "发起借出"),
       h("button", { class: "btn btn-ghost", onclick: () => exportLoans(A, rows) }, "导出")];
     return h("div", {},
-      page("借出与归还", "提交预占 → 审批通过扣减 → 整借整还；逾期只提醒不罚", actions),
+      page("借出与归还", "提交预占 → 审批扣减 → 整借整还；管理员可指定每一步审批人", actions),
       h("div", { class: "grid grid-4" },
-        stat("待审批", st.loans.filter((x) => x.status === "pending").length, "✓", "需管理员处理", "warn"),
+        stat("待审批", st.loans.filter((x) => x.status === "pending").length, "✓", "管理员可审批或指定他人", "warn"),
         stat("借用中", st.loans.filter((x) => x.status === "approved").length, "⇄", "已扣减房间分布"),
         stat("已逾期", st.loans.filter((x) => x.status === "overdue").length, "!", "提醒归还，不设罚则", "danger"),
-        stat("预占总量", num(st.loans.filter((x) => ["pending", "approved", "overdue"].includes(x.status)).reduce((s, x) => s + Number(x.total_qty || 0), 0)), "Σ", "提交即预占")),
+        stat("预占总量", num(st.loans.filter((x) => ["pending", "approved", "overdue"].includes(x.status)).reduce((sum, x) => sum + Number(x.total_qty || 0), 0)), "Σ", "提交即预占")),
       h("div", { class: "card mt-16" },
         filterBar(A, [
           h("select", { class: "select", onchange: (e) => { A.ui.loans.status = e.target.value; A.render(); } },
-            selectOptions([{ value: "pending", label: "待审批" }, { value: "approved", label: "借用中" }, { value: "overdue", label: "已逾期" }, { value: "returned", label: "已归还" }], status, "全部状态")),
+            selectOptions([{ value: "pending", label: "待审批" }, { value: "approved", label: "借用中" }, { value: "overdue", label: "已逾期" }, { value: "returned", label: "已归还" }, { value: "rejected", label: "已驳回" }], status, "全部状态")),
           h("span", { class: "spacer" }), h("span", { class: "small muted" }, `共 ${rows.length} 条`),
         ]),
         table([
           { title: "单号", key: "loan_no", render: (x) => h("span", { class: "mono small" }, x.loan_no), width: "130px" },
-          { title: "借出人", render: (x) => h("div", {}, h("b", {}, x.applicant_name), h("div", { class: "small muted" }, x.room_name)) },
+          { title: "借出人", render: (x) => h("div", {}, h("b", {}, x.borrower_name || x.applicant_name), h("div", { class: "small muted" }, `学号/工号 ${x.borrower_no || "—"}`), h("div", { class: "small muted" }, x.room_name)) },
           { title: "物品", render: (x) => (x.items || []).map((i) => `${i.name} × ${i.qty}`).join("；") || "—" },
           { title: "借出 / 预计归还", render: (x) => h("div", { class: "small" }, h("div", {}, fmtDateTime(x.borrow_at)), h("div", { class: "muted" }, "至 " + fmtDateTime(x.due_at))) },
-          { title: "用途", key: "purpose", render: (x) => h("span", { class: "small" }, x.purpose || "—") },
+          { title: "审批", render: (x) => h("div", { class: "small" }, h("div", {}, (x.steps || []).length ? `${(x.steps || []).filter((s) => s.status === "approved").length}/${(x.steps || []).length} 步` : "管理员直审"), x.current_approver_name ? h("div", { class: "muted" }, `当前：${x.current_approver_name}`) : null) },
           { title: "状态", render: (x) => b(x.status) },
           { title: "", render: (x) => h("div", { class: "flex" },
             h("button", { class: "btn btn-sm btn-ghost", onclick: () => loanDetail(A, x) }, "详情"),
-            x.status === "pending" && A.isAdmin() ? h("button", { class: "btn btn-sm btn-primary", onclick: () => decideLoan(A, x, "approved") }, "通过") : null,
-            x.status === "approved" ? h("button", { class: "btn btn-sm btn-ghost", onclick: () => decideLoan(A, x, "returned") }, "归还") : null), width: "160px" },
+            canApproveLoan(A, x) ? h("button", { class: "btn btn-sm btn-primary", onclick: () => loanApprove(A, x) }, "审批") : null,
+            canReturnLoan(A, x) ? h("button", { class: "btn btn-sm btn-ghost", onclick: () => decideLoan(A, x, "returned") }, "归还") : null), width: "190px" },
         ], rows, { empty: "没有借出记录" })));
   };
 
+  function canApproveLoan(A, x) {
+    return x.status === "pending" && (A.isAdmin() || (x.current_step_id && x.current_approver_id === A.profile.id));
+  }
+  function canReturnLoan(A, x) {
+    return ["approved", "overdue"].includes(x.status) && (A.isAdmin() || x.applicant_id === A.profile.id);
+  }
+
   function loanDetail(A, x) {
+    const steps = x.steps || [];
+    const stepTable = steps.length
+      ? table([
+          { title: "步骤", render: (s) => `第 ${s.step_no} 步` },
+          { title: "审批人", render: (s) => `${s.approver_name || "—"}${s.step_no === x.current_step_no ? "（当前）" : ""}` },
+          { title: "状态", render: (s) => b(s.status) },
+          { title: "意见 / 时间", render: (s) => h("div", { class: "small" }, h("div", {}, s.note || "—"), h("div", { class: "muted" }, s.decided_at ? fmtDateTime(s.decided_at) : "等待处理")) },
+          { title: "", render: (s) => A.isAdmin() && x.status === "pending" && s.status === "pending" ? h("div", { class: "flex" },
+            h("button", { class: "btn btn-sm btn-ghost", onclick: () => loanStepForm(A, x, "assign", s) }, "改派"),
+            h("button", { class: "btn btn-sm btn-ghost", onclick: () => removeLoanStep(A, x, s) }, "删除")) : null },
+        ], steps)
+      : h("p", { class: "small muted" }, "尚未指定审批人；管理员可直接通过，也可先指定审批步骤。");
+
     openDetail(A, `借出单 ${x.loan_no}`,
       h("div", { class: "stack" },
-        detailGrid([["借出人", x.applicant_name], ["房间", x.room_name], ["借出时间", fmtDateTime(x.borrow_at)], ["预计归还", fmtDateTime(x.due_at)], ["用途", x.purpose], ["状态", b(x.status)]]),
-        table([{ title: "物品", key: "name" }, { title: "数量", align: "right", render: (i) => num(i.qty) }, { title: "房间可用", align: "right", render: (i) => num(i.available) }], x.items || []),
+        detailGrid([
+          ["借出人", x.borrower_name || x.applicant_name],
+          ["学号 / 工号", x.borrower_no || "—"],
+          ["申请人账号", x.applicant_name || "—"],
+          ["房间", x.room_name],
+          ["借出时间", fmtDateTime(x.borrow_at)],
+          ["预计归还", fmtDateTime(x.due_at)],
+          ["用途", x.purpose || "—"],
+          ["状态", b(x.status)],
+        ]),
+        table([{ title: "物品", key: "name" }, { title: "数量", align: "right", render: (i) => num(i.qty) }, { title: "房间可用", align: "right", render: (i) => i.available == null ? "—" : num(i.available) }], x.items || []),
+        h("div", { class: "card" },
+          h("div", { class: "flex-between" }, h("b", {}, "审批流程"), A.isAdmin() && x.status === "pending" ? h("button", { class: "btn btn-sm btn-ghost", onclick: () => loanStepForm(A, x, "add") }, "指定审批人") : null),
+          h("p", { class: "small muted" }, "管理员可以随时追加、改派或删除未处理的审批步骤；管理员本人始终可以直接审批。"),
+          stepTable),
         h("div", { class: "timeline" },
           h("div", { class: "tl-item" }, h("b", {}, "提交申请 · 预占库存"), h("div", { class: "tl-meta" }, fmtDateTime(x.borrow_at))),
-          x.status !== "pending" ? h("div", { class: "tl-item" }, h("b", {}, "管理员审批通过 · 扣减房间分布"), h("div", { class: "tl-meta" }, "操作人 姜阳")) : null,
-          x.status === "returned" ? h("div", { class: "tl-item" }, h("b", {}, "归还入库 · 恢复分布"), h("div", { class: "tl-meta" }, "整借整还")) : null)),
-      [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "关闭")]);
+          ...steps.filter((s) => s.status === "approved" || s.status === "rejected").map((s) => h("div", { class: "tl-item" }, h("b", {}, `第 ${s.step_no} 步 ${s.status === "approved" ? "通过" : "驳回"} · ${s.approver_name}`), h("div", { class: "tl-meta" }, s.note || fmtDateTime(s.decided_at)))),
+          x.status === "approved" || x.status === "returned" ? h("div", { class: "tl-item" }, h("b", {}, "审批完成 · 扣减房间分布"), h("div", { class: "tl-meta" }, "整借整还")) : null,
+          x.status === "returned" ? h("div", { class: "tl-item" }, h("b", {}, "归还入库 · 恢复分布"), h("div", { class: "tl-meta" }, fmtDateTime(x.returned_at) || "已归还")) : null)),
+      [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "关闭"),
+        canApproveLoan(A, x) ? h("button", { class: "btn btn-primary", onclick: () => loanApprove(A, x) }, "审批") : null,
+        canReturnLoan(A, x) ? h("button", { class: "btn btn-primary", onclick: () => decideLoan(A, x, "returned") }, "归还") : null]);
+  }
+
+  function loanApprove(A, x) {
+    const canStep = !A.isAdmin() && x.current_step_id && x.current_approver_id === A.profile.id;
+    const note = h("textarea", { class: "textarea", placeholder: "审批意见；驳回时必填" });
+    const submit = async (approve) => {
+      if (!approve && !note.value.trim()) return toast("驳回必须填写理由", "err");
+      const body = canStep
+        ? { step_id: x.current_step_id, approve, note: note.value.trim() }
+        : { loan_id: x.id, decision: approve ? "approve" : "reject", reason: note.value.trim() };
+      const ok = await A.action({
+        fn: canStep ? "asset-loan-step" : "asset-loan-decide",
+        body,
+        demo: () => { x.status = approve ? "approved" : "rejected"; if (canStep) x.steps = (x.steps || []).map((s) => s.id === x.current_step_id ? { ...s, status: approve ? "approved" : "rejected", note: note.value.trim(), decided_at: new Date().toISOString() } : s); },
+        action: approve ? "通过" : "驳回", module: "借出", detail: `${x.loan_no} ${approve ? "通过审批" : "驳回"}`,
+        success: approve ? "借出审批已通过" : "借出申请已驳回",
+      });
+      if (ok) A.closeModal();
+    };
+    A.modal({
+      title: `审批借出单 ${x.loan_no}`, width: "620px",
+      body: h("div", { class: "stack" },
+        h("div", { class: "alert info" }, h("span", { class: "a-ico" }, "ⓘ"), h("div", {}, canStep ? `您是第 ${x.current_step_no} 步指定审批人，通过后进入下一步。` : "管理员直接审批将结束整个流程，尚未处理的指派步骤会标记为跳过。")),
+        detailGrid([["借出人", `${x.borrower_name || x.applicant_name} / ${x.borrower_no || "—"}`], ["物品", (x.items || []).map((i) => `${i.name} × ${i.qty}`).join("；")], ["房间", x.room_name], ["用途", x.purpose || "—"]]),
+        h("div", { class: "field" }, h("label", {}, "审批意见"), note)),
+      footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "取消"),
+        h("button", { class: "btn btn-danger", onclick: () => submit(false) }, "驳回"),
+        h("button", { class: "btn btn-primary", onclick: () => submit(true) }, canStep ? "通过本步" : "通过并结束")],
+    });
+  }
+
+  function loanStepForm(A, x, mode, step) {
+    const users = (A.store.users || []).filter((u) => u.is_active);
+    if (!users.length) return toast("暂无可指定的审批人", "err");
+    const selected = step?.approver_id || "";
+    const sel = h("select", { class: "select" }, selectOptions(users.map((u) => ({ value: u.id, label: `${u.full_name}（${ROLE_NAME(u.role)} · ${u.login_no}）` })), selected, "选择审批人"));
+    const note = h("input", { class: "input", placeholder: "步骤说明（可选）" });
+    const title = mode === "add" ? "指定借出审批人" : "改派审批人";
+    const onSave = async () => {
+      if (!sel.value) return toast("请选择审批人", "err");
+      const body = mode === "add"
+        ? { action: "add", loan_id: x.id, approver_id: sel.value, note: note.value.trim() }
+        : { action: "assign", step_id: step.id, approver_id: sel.value };
+      const ok = await A.action({
+        fn: "asset-loan-step", body,
+        demo: () => {
+          if (mode === "add") {
+            x.steps = [...(x.steps || []), { id: "step-" + Date.now(), step_no: (x.steps || []).length + 1, approver_id: sel.value, approver_name: users.find((u) => u.id === sel.value)?.full_name, status: "pending", note: note.value.trim() }];
+            x.current_step_id = x.current_step_id || x.steps[x.steps.length - 1].id;
+            x.current_approver_id = x.current_approver_id || sel.value;
+          } else {
+            step.approver_id = sel.value;
+            step.approver_name = users.find((u) => u.id === sel.value)?.full_name;
+          }
+        },
+        action: mode === "add" ? "指定审批人" : "改派审批人", module: "借出", detail: x.loan_no,
+        success: mode === "add" ? "已指定审批人" : "已改派审批人",
+      });
+      if (ok) {
+        A.closeModal();
+        const nx = A.store.loans.find((v) => v.id === x.id);
+        if (nx) loanDetail(A, nx);
+      }
+    };
+    A.modal({
+      title, width: "520px",
+      body: h("div", { class: "stack" },
+        h("p", { class: "small muted" }, "被指定的审批人会在自己的借出页面看到该单，审批通过后自动进入下一步。"),
+        field("审批人", sel), mode === "add" ? field("步骤说明", note) : null),
+      footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "取消"),
+        h("button", { class: "btn btn-primary", onclick: onSave }, "保存")],
+    });
+  }
+
+  function removeLoanStep(A, x, step) {
+    confirm(A, "删除审批步骤", `确认删除第 ${step.step_no} 步（${step.approver_name || "指定审批人"}）？`, async () => {
+      const ok = await A.action({
+        fn: "asset-loan-step", body: { action: "remove", step_id: step.id },
+        demo: () => { x.steps = (x.steps || []).filter((s) => s.id !== step.id); },
+        action: "删除审批步骤", module: "借出", detail: x.loan_no, success: "已删除审批步骤",
+      });
+      if (ok) {
+        const nx = A.store.loans.find((v) => v.id === x.id);
+        if (nx) loanDetail(A, nx);
+      }
+    }, "删除");
   }
 
   function decideLoan(A, x, status) {
-    const label = status === "approved" ? "通过" : "归还";
-    confirm(A, `确认${label}借出单？`, status === "approved" ? "通过后将扣减对应房间 qty；请确认库存充足。" : "将恢复对应房间分布，整借整还。", () => {
+    const label = "归还";
+    confirm(A, "确认归还借出单？", "将恢复对应房间分布，整借整还。", () => {
       A.action({
         fn: "asset-loan-decide",
-        body: { loan_id: x.id, decision: status === "approved" ? "approve" : "return" },
-        demo: () => { x.status = status; },
+        body: { loan_id: x.id, decision: "return" },
+        demo: () => { x.status = "returned"; },
         action: label, module: "借出", detail: `${x.loan_no} ${label}`,
-        success: `已${label}`,
+        success: "已归还",
       });
     }, label);
   }
 
   function loanForm(A) {
+    const me = A.profile || {};
+    const isStudent = me.role === "student";
+    const borrowerName = h("input", { class: "input", value: me.full_name || "", placeholder: "借出人姓名", readonly: isStudent ? "readonly" : null });
+    const borrowerNo = h("input", { class: "input", value: me.login_no || "", placeholder: "学号 / 工号", readonly: isStudent ? "readonly" : null });
     const room = h("select", { class: "select" }, selectOptions(A.store.rooms.map((r) => ({ value: r.id, label: `${r.code} ${r.name}` })), "", "选择房间"));
     const asset = h("select", { class: "select" }, selectOptions(A.store.assets.map((x) => ({ value: x.id, label: `${x.name}（可用 ${x.undistributed_qty ?? x.quantity}）` })), "", "选择资产"));
     const qty = h("input", { class: "input", type: "number", min: 1, value: 1 });
@@ -866,24 +992,50 @@
     const purpose = h("textarea", { class: "textarea", placeholder: "用途说明" });
     A.modal({
       title: "发起借出申请", width: "620px",
-      body: h("div", { class: "stack" }, A.alert("提交即预占，管理员审批通过才扣减；借出与报修必须指定房间。", "info"),
-        field("借出房间", room), field("借出设备", asset), field("数量", qty), field("预计归还日期", due), field("用途", purpose)),
+      body: h("div", { class: "stack" }, A.alert("提交即预占；借出记录必须包含姓名和学号。管理员可随时指定每一步审批人，也可直接审批。", "info"),
+        field("借出人姓名", borrowerName), field("学号 / 工号", borrowerNo), field("借出房间", room), field("借出设备", asset), field("数量", qty), field("预计归还日期", due), field("用途", purpose)),
       footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "取消"),
-        h("button", { class: "btn btn-primary", onclick: () => {
+        h("button", { class: "btn btn-primary", onclick: async () => {
           const a = A.store.assets.find((x) => x.id === asset.value);
+          const name = borrowerName.value.trim();
+          const no = borrowerNo.value.trim();
           if (!room.value || !a) return toast("请选择房间和资产", "err");
+          if (!name) return toast("请填写借出人姓名", "err");
+          if (!no) return toast("请填写学号 / 工号", "err");
           if (Number(qty.value) < 1) return toast("数量至少为 1", "err");
+          if (!purpose.value.trim()) return toast("请填写用途", "err");
           const r = A.store.rooms.find((x) => x.id === room.value);
-          A.store.loans.unshift({ id: "loan-" + Date.now(), loan_no: "J" + Date.now(), applicant_id: A.profile.id, applicant_name: A.profile.full_name, room_id: r.id, room_name: `${r.code} ${r.name}`, borrow_at: new Date().toISOString(), due_at: new Date(due.value).toISOString(), purpose: purpose.value, status: "pending", total_qty: Number(qty.value), items: [{ name: a.name, qty: Number(qty.value), available: a.undistributed_qty ?? a.quantity }] });
-          A.demoLog("提交", "借出", `${a.name} × ${qty.value}`);
-          A.closeModal(); A.render(); toast("借出申请已提交，等待审批", "ok");
+          if (!due.value) return toast("请选择预计归还日期", "err");
+          const dueAt = new Date(`${due.value}T18:00:00+08:00`).toISOString();
+          const ok = await A.action({
+            fn: "asset-loan-request",
+            body: {
+              room_id: room.value, borrow_at: new Date().toISOString(), due_at: dueAt,
+              purpose: purpose.value.trim(), borrower_name: name, borrower_no: no,
+              items: [{ asset_id: a.id, qty: Number(qty.value) }],
+            },
+            demo: () => {
+              const loan = {
+                id: "loan-" + Date.now(), loan_no: "J" + Date.now(), applicant_id: A.profile.id,
+                applicant_name: A.profile.full_name, borrower_name: name, borrower_no: no,
+                room_id: r.id, room_name: `${r.code} ${r.name}`, borrow_at: new Date().toISOString(),
+                due_at: dueAt, purpose: purpose.value.trim(), status: "pending", total_qty: Number(qty.value),
+                items: [{ name: a.name, qty: Number(qty.value), available: a.undistributed_qty ?? a.quantity }],
+                steps: [], current_step_id: null, current_approver_id: null,
+              };
+              A.store.loans.unshift(loan);
+            },
+            action: "提交", module: "借出", detail: `${a.name} × ${qty.value}`,
+            success: "借出申请已提交，等待审批",
+          });
+          if (ok) A.closeModal();
         } }, "提交申请")],
     });
   }
 
   function exportLoans(A, rows) {
-    downloadCsv("借出记录.csv", ["单号", "借出人", "房间", "物品", "数量", "借出时间", "预计归还", "状态", "用途"],
-      rows.map((x) => [x.loan_no, x.applicant_name, x.room_name, (x.items || []).map((i) => i.name).join("；"), x.total_qty, fmtDateTime(x.borrow_at), fmtDateTime(x.due_at), x.status, x.purpose || ""]));
+    downloadCsv("借出记录.csv", ["单号", "借出人", "学号 / 工号", "房间", "物品", "数量", "借出时间", "预计归还", "状态", "用途"],
+      rows.map((x) => [x.loan_no, x.borrower_name || x.applicant_name, x.borrower_no || "", x.room_name, (x.items || []).map((i) => i.name).join("；"), x.total_qty, fmtDateTime(x.borrow_at), fmtDateTime(x.due_at), x.status, x.purpose || ""]));
     A.demoLog("导出", "借出", `${rows.length} 行`);
     toast("已导出借出记录", "ok");
   }

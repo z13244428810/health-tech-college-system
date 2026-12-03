@@ -287,6 +287,8 @@ create table if not exists public.asset_loans (
   id            uuid primary key default gen_random_uuid(),
   loan_no       text not null unique,
   applicant_id  uuid not null references public.profiles (id),
+  borrower_name text not null,
+  borrower_no   text not null,
   room_id       uuid not null references public.rooms (id),
   borrow_at     timestamptz not null,
   due_at        timestamptz not null,
@@ -312,6 +314,23 @@ create table if not exists public.asset_loan_items (
   qty      int not null check (qty > 0),
   unique (loan_id, asset_id)
 );
+
+-- 借出审批步骤：管理员可随时指定/改派每一步的审批人，并可在流程中途追加步骤
+create table if not exists public.asset_loan_steps (
+  id          uuid primary key default gen_random_uuid(),
+  loan_id     uuid not null references public.asset_loans (id) on delete cascade,
+  step_no     int not null check (step_no > 0),
+  approver_id uuid not null references public.profiles (id),
+  status      text not null default 'pending'
+                check (status in ('pending', 'approved', 'rejected', 'skipped')),
+  note        text,
+  created_by  uuid references public.profiles (id),
+  decided_at  timestamptz,
+  created_at  timestamptz not null default now(),
+  unique (loan_id, step_no)
+);
+create index if not exists ix_loan_steps_loan on public.asset_loan_steps (loan_id, step_no);
+create index if not exists ix_loan_steps_approver on public.asset_loan_steps (approver_id, status);
 
 -- -----------------------------------------------------------------------------
 -- 5. 报修

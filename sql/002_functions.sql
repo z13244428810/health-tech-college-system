@@ -319,7 +319,10 @@ create or replace function public.fn_loan_submit(
   p_borrow_at timestamptz,
   p_due_at timestamptz,
   p_purpose text,
-  p_items jsonb
+  p_items jsonb,
+  p_borrower_name text default null,
+  p_borrower_no text default null,
+  p_service boolean default false
 ) returns jsonb
 language plpgsql
 security definer
@@ -327,11 +330,22 @@ set search_path = public, pg_temp
 as $$
 declare
   v_loan uuid; v_item record; v_ra public.room_assets; v_no text; v_total int := 0;
+  v_profile record; v_borrower_name text; v_borrower_no text;
 begin
-  if auth.uid() is null or auth.uid() <> p_actor then
-    raise exception 'actor_uid 与登录用户不一致' using errcode = '42501';
+  if not p_service then
+    if auth.uid() is null or auth.uid() <> p_actor then
+      raise exception 'actor_uid 与登录用户不一致' using errcode = '42501';
+    end if;
   end if;
-  perform public.fn_assert_actor(p_actor, array['admin','academic','teacher','student']);
+  perform public.fn_assert_actor(p_actor, array['admin','academic','teacher','student','counselor']);
+
+  select full_name, login_no into v_profile from public.profiles where id = p_actor;
+  v_borrower_name := coalesce(nullif(trim(p_borrower_name), ''), v_profile.full_name);
+  v_borrower_no := coalesce(nullif(trim(p_borrower_no), ''), v_profile.login_no);
+  if coalesce(v_borrower_name, '') = '' then raise exception '借出人姓名不能为空'; end if;
+  if coalesce(v_borrower_no, '') = '' then raise exception '借出人学号 / 工号不能为空'; end if;
+  if length(v_borrower_name) > 120 then raise exception '借出人姓名不能超过 120 字'; end if;
+  if length(v_borrower_no) > 40 then raise exception '借出人学号 / 工号不能超过 40 字'; end if;
 
   if p_due_at <= p_borrow_at then raise exception '预计归还时间必须晚于借出时间'; end if;
   if coalesce(trim(p_purpose), '') = '' then raise exception '用途不能为空'; end if;
@@ -344,8 +358,8 @@ begin
 
   v_no := 'J' || to_char(now(), 'YYYYMMDD') || lpad(nextval('public.seq_loan_no')::text, 4, '0');
 
-  insert into public.asset_loans (loan_no, applicant_id, room_id, borrow_at, due_at, purpose, status)
-  values (v_no, p_actor, p_room_id, p_borrow_at, p_due_at, trim(p_purpose), 'pending')
+  insert into public.asset_loans (loan_no, applicant_id, borrower_name, borrower_no, room_id, borrow_at, due_at, purpose, status)
+  values (v_no, p_actor, v_borrower_name, v_borrower_no, p_room_id, p_borrow_at, p_due_at, trim(p_purpose), 'pending')
   returning id into v_loan;
 
   -- 同一资产多行先合并，并按 asset_id 排序加锁，避免死锁
@@ -377,7 +391,8 @@ begin
   end loop;
 
   perform public.fn_write_log(p_actor, 'submit', 'loan', 'asset_loan', v_loan::text,
-    jsonb_build_object('loan_no', v_no, 'room_id', p_room_id, 'total_qty', v_total));
+    jsonb_build_object('loan_no', v_no, 'room_id', p_room_id, 'total_qty', v_total,
+                       'borrower_name', v_borrower_name, 'borrower_no', v_borrower_no));
 
   return jsonb_build_object('ok', true, 'loan_id', v_loan, 'loan_no', v_no);
 exception
@@ -438,6 +453,12 @@ begin
          reject_reason = case when p_approve then null else p_reason end
    where id = p_loan_id;
 
+  -- 管理员直接审批时，未执行的指派步骤统一标记为跳过，保持流程留痕一致
+  update public.asset_loan_steps
+     set status = 'skipped', decided_at = now(),
+         note = coalesce(note, '管理员直接审批')
+   where loan_id = p_loan_id and status = 'pending';
+
   perform public.fn_write_log(p_actor, case when p_approve then 'approve' else 'reject' end,
     'loan', 'asset_loan', p_loan_id::text, jsonb_build_object('reason', p_reason));
   perform public.fn_notify(v_loan.applicant_id,
@@ -486,6 +507,201 @@ begin
 
   perform public.fn_write_log(v_uid, 'return', 'loan', 'asset_loan', p_loan_id::text, '{}'::jsonb);
   return jsonb_build_object('ok', true, 'status', 'returned');
+end;
+$$;
+
+-- -----------------------------------------------------------------------------
+-- 4.1 借出审批步骤：管理员可随时指定、改派、追加每一步审批人
+-- -----------------------------------------------------------------------------
+
+create or replace function public.fn_loan_step_add(
+  p_actor uuid,
+  p_loan_id uuid,
+  p_approver_id uuid,
+  p_note text default null
+) returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare v_loan public.asset_loans; v_step uuid; v_no int; v_count int; v_name text;
+begin
+  perform public.fn_assert_actor(p_actor, array['admin']);
+  select * into v_loan from public.asset_loans where id = p_loan_id for update;
+  if not found then raise exception '借出单不存在'; end if;
+  if v_loan.status <> 'pending' then raise exception '仅待审批借出单可添加审批步骤'; end if;
+  if p_approver_id is null then raise exception '必须指定审批人'; end if;
+
+  select count(*) into v_count from public.asset_loan_steps where loan_id = p_loan_id;
+  if v_count >= 10 then raise exception '审批步骤最多 10 步'; end if;
+  select full_name into v_name from public.profiles where id = p_approver_id and is_active;
+  if not found then raise exception '审批人不存在或已停用'; end if;
+  select coalesce(max(step_no), 0) + 1 into v_no from public.asset_loan_steps where loan_id = p_loan_id;
+
+  insert into public.asset_loan_steps (loan_id, step_no, approver_id, status, note, created_by)
+  values (p_loan_id, v_no, p_approver_id, 'pending', nullif(trim(p_note), ''), p_actor)
+  returning id into v_step;
+
+  perform public.fn_write_log(p_actor, 'add_step', 'loan', 'asset_loan', p_loan_id::text,
+    jsonb_build_object('step_id', v_step, 'step_no', v_no, 'approver_id', p_approver_id, 'approver_name', v_name));
+  return jsonb_build_object('ok', true, 'step_id', v_step, 'step_no', v_no, 'approver_name', v_name);
+end;
+$$;
+
+create or replace function public.fn_loan_step_assign(
+  p_actor uuid,
+  p_step_id uuid,
+  p_approver_id uuid
+) returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare v_step public.asset_loan_steps; v_loan public.asset_loans; v_name text;
+begin
+  perform public.fn_assert_actor(p_actor, array['admin']);
+  select * into v_step from public.asset_loan_steps where id = p_step_id for update;
+  if not found then raise exception '审批步骤不存在'; end if;
+  if v_step.status <> 'pending' then raise exception '已处理步骤不可改派'; end if;
+  select * into v_loan from public.asset_loans where id = v_step.loan_id for update;
+  if v_loan.status <> 'pending' then raise exception '借出单已结束，不可改派'; end if;
+  if p_approver_id is null then raise exception '必须指定审批人'; end if;
+  select full_name into v_name from public.profiles where id = p_approver_id and is_active;
+  if not found then raise exception '审批人不存在或已停用'; end if;
+
+  update public.asset_loan_steps set approver_id = p_approver_id where id = p_step_id;
+  perform public.fn_write_log(p_actor, 'assign_step', 'loan', 'asset_loan', v_step.loan_id::text,
+    jsonb_build_object('step_id', p_step_id, 'step_no', v_step.step_no, 'approver_id', p_approver_id, 'approver_name', v_name));
+  return jsonb_build_object('ok', true, 'step_id', p_step_id, 'approver_name', v_name);
+end;
+$$;
+
+create or replace function public.fn_loan_step_remove(
+  p_actor uuid,
+  p_step_id uuid
+) returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare v_step public.asset_loan_steps; v_loan public.asset_loans;
+begin
+  perform public.fn_assert_actor(p_actor, array['admin']);
+  select * into v_step from public.asset_loan_steps where id = p_step_id for update;
+  if not found then raise exception '审批步骤不存在'; end if;
+  if v_step.status <> 'pending' then raise exception '已处理步骤不可删除'; end if;
+  select * into v_loan from public.asset_loans where id = v_step.loan_id for update;
+  if v_loan.status <> 'pending' then raise exception '借出单已结束，不可删除步骤'; end if;
+
+  delete from public.asset_loan_steps where id = p_step_id;
+  perform public.fn_write_log(p_actor, 'remove_step', 'loan', 'asset_loan', v_step.loan_id::text,
+    jsonb_build_object('step_id', p_step_id, 'step_no', v_step.step_no));
+  return jsonb_build_object('ok', true);
+end;
+$$;
+
+create or replace function public.fn_loan_step_decide(
+  p_actor uuid,
+  p_step_id uuid,
+  p_approve boolean,
+  p_note text default null
+) returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_step public.asset_loan_steps; v_loan public.asset_loans;
+  v_item record; v_ra public.room_assets; v_role public.app_role;
+  v_next public.asset_loan_steps;
+begin
+  v_role := public.fn_assert_actor(p_actor, array['admin','academic','teacher','counselor','student']);
+  select * into v_step from public.asset_loan_steps where id = p_step_id for update;
+  if not found then raise exception '审批步骤不存在'; end if;
+  select * into v_loan from public.asset_loans where id = v_step.loan_id for update;
+  if v_loan.status <> 'pending' then raise exception '借出单已结束，不可审批'; end if;
+  if v_step.status <> 'pending' then raise exception '该步骤已处理'; end if;
+  if v_role <> 'admin' and v_step.approver_id <> p_actor then
+    raise exception '您不是该步骤指定的审批人' using errcode = '42501';
+  end if;
+  if exists (
+    select 1 from public.asset_loan_steps s
+    where s.loan_id = v_step.loan_id and s.status = 'pending' and s.step_no < v_step.step_no
+  ) then
+    raise exception '请先完成前面的审批步骤';
+  end if;
+  if not p_approve and coalesce(trim(p_note), '') = '' then
+    raise exception '驳回必须填写理由';
+  end if;
+
+  if p_approve then
+    update public.asset_loan_steps
+       set status = 'approved', decided_at = now(), note = nullif(trim(p_note), '')
+     where id = p_step_id;
+
+    select * into v_next from public.asset_loan_steps
+    where loan_id = v_step.loan_id and status = 'pending' and step_no > v_step.step_no
+    order by step_no limit 1;
+
+    if found then
+      perform public.fn_notify(v_next.approver_id, '借出审批待处理',
+        '借出单 ' || v_loan.loan_no || ' 第 ' || v_next.step_no || ' 步等待您审批',
+        'loan_step', 'asset_loans', v_loan.id::text);
+      perform public.fn_notify(v_loan.applicant_id, '借出审批进度',
+        '借出单 ' || v_loan.loan_no || ' 已通过第 ' || v_step.step_no || ' 步审批',
+        'loan_step', 'asset_loans', v_loan.id::text);
+      perform public.fn_write_log(p_actor, 'approve_step', 'loan', 'asset_loan', v_loan.id::text,
+        jsonb_build_object('step_id', p_step_id, 'step_no', v_step.step_no, 'next_step_no', v_next.step_no));
+      return jsonb_build_object('ok', true, 'status', 'pending', 'next_step_no', v_next.step_no);
+    end if;
+
+    for v_item in
+      select asset_id, qty from public.asset_loan_items where loan_id = v_loan.id order by asset_id
+    loop
+      select * into v_ra from public.room_assets
+      where room_id = v_loan.room_id and asset_id = v_item.asset_id for update;
+      if not found then raise exception '房间分布记录丢失'; end if;
+      if v_ra.qty < v_item.qty then raise exception '实物数量不足，无法通过审批'; end if;
+      update public.room_assets
+         set qty = qty - v_item.qty, reserved_qty = reserved_qty - v_item.qty, updated_at = now()
+       where id = v_ra.id;
+    end loop;
+
+    update public.asset_loans
+       set status = 'approved', approver_id = p_actor, approved_at = now(), reject_reason = null
+     where id = v_loan.id;
+    perform public.fn_notify(v_loan.applicant_id, '借出申请已通过',
+      '借出单 ' || v_loan.loan_no || ' 已完成全部审批', 'loan_decision', 'asset_loans', v_loan.id::text);
+    perform public.fn_write_log(p_actor, 'approve', 'loan', 'asset_loan', v_loan.id::text,
+      jsonb_build_object('step_id', p_step_id, 'step_no', v_step.step_no, 'final', true));
+    return jsonb_build_object('ok', true, 'status', 'approved');
+  else
+    update public.asset_loan_steps
+       set status = 'rejected', decided_at = now(), note = trim(p_note)
+     where id = p_step_id;
+    for v_item in
+      select asset_id, qty from public.asset_loan_items where loan_id = v_loan.id order by asset_id
+    loop
+      select * into v_ra from public.room_assets
+      where room_id = v_loan.room_id and asset_id = v_item.asset_id for update;
+      if found then
+        update public.room_assets
+           set reserved_qty = greatest(reserved_qty - v_item.qty, 0), updated_at = now()
+         where id = v_ra.id;
+      end if;
+    end loop;
+    update public.asset_loans
+       set status = 'rejected', approver_id = p_actor, approved_at = now(), reject_reason = trim(p_note)
+     where id = v_loan.id;
+    update public.asset_loan_steps
+       set status = 'skipped', decided_at = now(), note = '流程已驳回'
+     where loan_id = v_loan.id and status = 'pending';
+    perform public.fn_notify(v_loan.applicant_id, '借出申请被驳回',
+      '借出单 ' || v_loan.loan_no || '：' || trim(p_note), 'loan_decision', 'asset_loans', v_loan.id::text);
+    perform public.fn_write_log(p_actor, 'reject', 'loan', 'asset_loan', v_loan.id::text,
+      jsonb_build_object('step_id', p_step_id, 'step_no', v_step.step_no, 'reason', trim(p_note)));
+    return jsonb_build_object('ok', true, 'status', 'rejected');
+  end if;
 end;
 $$;
 
@@ -1449,6 +1665,10 @@ revoke all on function public.fn_write_log(uuid, text, text, text, text, jsonb) 
 revoke all on function public.fn_notify(uuid, text, text, text, text, text) from public;
 revoke all on function public.fn_assert_actor(uuid, text[]) from public;
 revoke all on function public.fn_loan_decide(uuid, uuid, boolean, text) from public;
+revoke all on function public.fn_loan_step_add(uuid, uuid, uuid, text) from public;
+revoke all on function public.fn_loan_step_assign(uuid, uuid, uuid) from public;
+revoke all on function public.fn_loan_step_remove(uuid, uuid) from public;
+revoke all on function public.fn_loan_step_decide(uuid, uuid, boolean, text) from public;
 revoke all on function public.fn_repair_transition(uuid, uuid, text, jsonb) from public;
 revoke all on function public.fn_repair_link(uuid, uuid, uuid) from public;
 revoke all on function public.fn_room_merge(uuid, uuid, uuid) from public;
@@ -1468,6 +1688,10 @@ revoke all on function public.fn_archive_logs(int) from public;
 grant execute on function public.fn_write_log(uuid, text, text, text, text, jsonb) to service_role;
 grant execute on function public.fn_notify(uuid, text, text, text, text, text) to service_role;
 grant execute on function public.fn_loan_decide(uuid, uuid, boolean, text) to service_role;
+grant execute on function public.fn_loan_step_add(uuid, uuid, uuid, text) to service_role;
+grant execute on function public.fn_loan_step_assign(uuid, uuid, uuid) to service_role;
+grant execute on function public.fn_loan_step_remove(uuid, uuid) to service_role;
+grant execute on function public.fn_loan_step_decide(uuid, uuid, boolean, text) to service_role;
 grant execute on function public.fn_repair_transition(uuid, uuid, text, jsonb) to service_role;
 grant execute on function public.fn_repair_link(uuid, uuid, uuid) to service_role;
 grant execute on function public.fn_room_merge(uuid, uuid, uuid) to service_role;
@@ -1485,7 +1709,8 @@ grant execute on function public.fn_scan_repair_sla() to service_role;
 grant execute on function public.fn_archive_logs(int) to service_role;
 
 -- 自助操作：允许登录用户调用，函数内部校验 auth.uid() = p_actor
-grant execute on function public.fn_loan_submit(uuid, uuid, timestamptz, timestamptz, text, jsonb) to authenticated;
+revoke all on function public.fn_loan_submit(uuid, uuid, timestamptz, timestamptz, text, jsonb, text, text, boolean) from public, authenticated;
+grant execute on function public.fn_loan_submit(uuid, uuid, timestamptz, timestamptz, text, jsonb, text, text, boolean) to service_role;
 grant execute on function public.fn_loan_return(uuid, uuid) to authenticated;
 grant execute on function public.fn_attendance_upsert(uuid, uuid, uuid, text, date, jsonb, text, boolean) to authenticated;
 

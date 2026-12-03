@@ -73,13 +73,15 @@ python3 -m http.server 8765
 │   ├── 009_fix_leave_notify_null.sql # 请假通知空接收人修复
 │   ├── 010_role_permissions.sql     # 角色页面权限字段
 │   ├── 011_counselor_role.sql       # 辅导员角色、班级辅导员、本班请假审批
-│   └── 012_attendance_sessions.sql  # 每节课场次、节次、全历史导出
+│   ├── 012_attendance_sessions.sql  # 每节课场次、节次、全历史导出
+│   ├── 013_loan_borrower.sql        # 借出人姓名 / 学号持久化
+│   └── 014_loan_approval_steps.sql  # 借出多级审批：管理员随时指定/改派审批人
 ├── supabase/
 │   ├── config.toml                # CLI 配置（admin-users 关闭网关 JWT）
 │   ├── .env.example               # Edge secrets 模板
 │   └── functions/
 │       ├── _shared/               # http / auth / log / sheets 公共模块
-│       └── */index.ts             # 19 个 Edge Functions
+│       └── */index.ts             # 21 个 Edge Functions
 ├── web/                           # GitHub Pages 静态站
 │   ├── index.html                 # 登录壳 + 主应用 + CSP
 │   ├── 404.html                   # 深链接回退
@@ -104,6 +106,8 @@ python3 -m http.server 8765
 9. `sql/010_role_permissions.sql`（角色页面权限字段；管理员可在“用户与权限 → 权限分配”中配置）
 10. `sql/011_counselor_role.sql`（辅导员角色、班级辅导员字段与本班请假审批；已有库执行）
 11. `sql/012_attendance_sessions.sql`（每节课一条场次、节次、近期记录与全历史导出；已有库执行；执行后不要再执行 008）
+12. `sql/013_loan_borrower.sql`（借出记录增加借出人姓名、学号 / 工号字段并回填；已有库执行）
+13. `sql/014_loan_approval_steps.sql`（借出多级审批步骤，管理员可随时指定、改派、追加每一步审批人；已有库执行）
 
 要求 PostgreSQL 15+。脚本按空库设计，请勿在已有同名对象的库上重复执行。`008` 已废弃，仅保留说明，统一使用 `012`。
 
@@ -188,7 +192,9 @@ window.APP_CONFIG = {
 | `schedule-import` | 课表导入、冲突入队 | 同学期/星期/时间/周次重叠；班级、教师、教室三类冲突 |
 | `schedule-conflict-review` | 冲突放行/驳回 | 仅 admin；冻结优先，冻结期不得放行 |
 | `schedule-change-review` | 调窜课两级审批 | academic → admin；通过后写 override 并更新课表 |
-| `asset-loan-decide` | 借出审批/驳回/归还 | 提交预占、通过扣减、整借整还、行锁防超借 |
+| `asset-loan-request` | 学生/教师/辅导员/教务提交借出申请 | 姓名+学号必填；真实写入 `asset_loans` 并预占 `room_assets` |
+| `asset-loan-step` | 管理员指定/改派/删除审批步骤；被指派人审批当前步骤 | 管理员可随时调整；指定人或管理员可审批；按步骤顺序流转 |
+| `asset-loan-decide` | 管理员直接审批 / 驳回，申请人或管理员归还 | 管理员直审会跳过未处理步骤；归还前校验申请人或管理员权限 |
 | `asset-repair-action` | 报修状态机、派单、转派、挂起、关联台账 | 合法状态迁移、SLA、处理留痕 |
 | `room-admin` | 房间新增、编辑、合并、删除、调拨审批 | 仅 admin 增改删；有资产禁止直接删除；调拨需审批 |
 | `attendance-delete` | 管理员删除考勤场次或单条明细 | 仅 admin；场次级联删除明细；写日志 |
@@ -204,6 +210,7 @@ window.APP_CONFIG = {
 ## 关键设计口径
 
 - **库存**：`assets.quantity` 为总量，`room_assets.qty` 为房间分布，`reserved_qty` 为借出预占；任意时刻 `Σ room_assets.qty ≤ assets.quantity`。借出提交只预占，审批通过才实际扣减；整借整还，不支持部分归还/续借。
+- **借出审批**：借出记录必须保存借出人姓名与学号 / 工号。管理员可对每张待审批借出单随时指定、改派、删除审批步骤；被指派人按顺序审批，管理员本人始终可以直接通过或驳回，直审会跳过未处理步骤。
 - **报修**：允许先报修后补台账；补录后按资产编号/房间/报修人匹配回填；SLA 普通 72h、紧急 24h，可配置。
 - **课表**：按学期隔离；冲突判定为同学期 + 同星期 + 时间重叠 + 周次重叠，分别检查班级、教师、教室；冲突行进队列，管理员放行后才写正式课表。
 - **调窜课**：按“具体日期一次性 override”，不改学期模板；提交即冻结“班级+教师”；两级审批（教务 → 管理员）；冻结优先级高于课表导入与冲突特批。
@@ -244,7 +251,7 @@ tsc --noEmit --noCheck --target es2022 --module esnext \
 - `009_fix_leave_notify_null.sql` 已在真实项目执行；学生提交请假、管理员收到待审批通知已通过线上验收
 - `010_role_permissions.sql` 已在真实项目执行；教师/教务/学生页面权限由管理员在系统内配置
 - 12 个 SQL 文件同时通过 PostgreSQL 语法解析（`pglast`）
-- 19 个 Edge Functions 与 4 个共享模块通过 TypeScript 语法解析（`tsc --noCheck`，非类型检查）
+- 21 个 Edge Functions 与 4 个共享模块通过 TypeScript 语法解析（`tsc --noCheck`，非类型检查）
 - 前端 4 个 JS 文件通过 `node --check`
 - Playwright 遍历管理员 15 个页面、教师 13 个页面、学生 5 个页面，无 console/page error
 - 关键交互已验证：借出审批、设置标题保存、权限矩阵弹窗、课表冲突特批、教师调窜课、学生差异化页面；管理员新增/删除房间与房内资产已线上验收

@@ -253,7 +253,16 @@ create policy loans_select on public.asset_loans
 for select to authenticated
 using (
   public.is_active_user()
-  and (public.is_admin() or applicant_id = auth.uid())
+  and (
+    public.is_admin()
+    or applicant_id = auth.uid()
+    or exists (
+      select 1 from public.asset_loan_steps s
+      where s.loan_id = asset_loans.id
+        and s.approver_id = auth.uid()
+        and s.status in ('pending', 'approved', 'rejected')
+    )
+  )
 );
 -- 无 INSERT/UPDATE：提交走 fn_loan_submit，审批走 Edge → fn_loan_decide
 
@@ -266,9 +275,46 @@ using (
   public.is_active_user()
   and exists (
     select 1 from public.asset_loans l
-    where l.id = loan_id and (public.is_admin() or l.applicant_id = auth.uid())
+    where l.id = loan_id and (
+      public.is_admin()
+      or l.applicant_id = auth.uid()
+      or exists (
+        select 1 from public.asset_loan_steps s
+        where s.loan_id = l.id and s.approver_id = auth.uid()
+      )
+    )
   )
 );
+
+-- 避免 asset_loans 与 asset_loan_steps 的 RLS 相互引用造成无限递归
+create or replace function public.fn_loan_applicant_access(p_loan_id uuid)
+returns boolean
+language sql
+security definer
+set search_path = public, pg_temp
+as $$
+  select exists (
+    select 1 from public.asset_loans
+    where id = p_loan_id and applicant_id = auth.uid()
+  );
+$$;
+revoke all on function public.fn_loan_applicant_access(uuid) from public;
+grant execute on function public.fn_loan_applicant_access(uuid) to authenticated;
+
+alter table public.asset_loan_steps enable row level security;
+
+drop policy if exists loan_steps_select on public.asset_loan_steps;
+create policy loan_steps_select on public.asset_loan_steps
+for select to authenticated
+using (
+  public.is_active_user()
+  and (
+    public.is_admin()
+    or approver_id = auth.uid()
+    or public.fn_loan_applicant_access(loan_id)
+  )
+);
+-- 审批步骤只能通过 Edge → fn_loan_step_* 写；不开放 INSERT/UPDATE/DELETE
 
 -- -----------------------------------------------------------------------------
 -- 报修
