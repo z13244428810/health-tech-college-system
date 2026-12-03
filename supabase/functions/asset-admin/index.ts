@@ -118,9 +118,16 @@ async function updateAsset(db: ReturnType<typeof serviceClient>, id: string, inp
     if (!owner) throw new HttpError(422, "BUSINESS_RULE", "责任人不存在或账号已停用");
   }
 
-  const { data: dist } = await db.from("room_assets").select("qty").eq("asset_id", id);
-  const distributed = (dist ?? []).reduce((sum: number, row: { qty?: number }) => sum + Number(row.qty ?? 0), 0);
-  if (quantity < distributed) {
+  const { data: dist } = await db.from("room_assets").select("room_id, qty, reserved_qty").eq("asset_id", id);
+  const dists = dist ?? [];
+  const distributed = dists.reduce((sum: number, row: { qty?: number }) => sum + Number(row.qty ?? 0), 0);
+  const singleRoomSync = Boolean(roomId) && dists.length === 1;
+  const reserved = singleRoomSync ? Number(dists[0].reserved_qty ?? 0) : 0;
+  if (singleRoomSync) {
+    if (quantity < reserved) {
+      throw new HttpError(422, "BUSINESS_RULE", `该房间已有 ${reserved} 件借出预占，房间数量不能低于预占数量`);
+    }
+  } else if (quantity < distributed) {
     throw new HttpError(422, "BUSINESS_RULE", `资产总量不能小于已分布数量 ${distributed}`);
   }
 
@@ -144,6 +151,21 @@ async function updateAsset(db: ReturnType<typeof serviceClient>, id: string, inp
   const { data: asset, error } = await db.from("assets").update(patch).eq("id", id)
     .select("id, code, name, quantity, unit_price, room_id, status").single();
   if (error) throw new HttpError(400, "VALIDATION_FAILED", error.message);
+
+  // 单房间资产：台账数量即该房间库存，编辑时同步 room_assets，避免“总量 3、房间只有 1”。
+  if (roomId) {
+    if (dists.length === 0) {
+      const { error: syncError } = await db.from("room_assets").insert({
+        room_id: roomId, asset_id: id, qty: quantity, reserved_qty: 0,
+      });
+      if (syncError) throw new HttpError(400, "VALIDATION_FAILED", `房间库存同步失败：${syncError.message}`);
+    } else if (dists.length === 1) {
+      const { error: syncError } = await db.from("room_assets").update({
+        room_id: roomId, qty: quantity, updated_at: new Date().toISOString(),
+      }).eq("asset_id", id);
+      if (syncError) throw new HttpError(400, "VALIDATION_FAILED", `房间库存同步失败：${syncError.message}`);
+    }
+  }
 
   return {
     asset,

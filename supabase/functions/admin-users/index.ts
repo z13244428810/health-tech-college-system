@@ -19,6 +19,8 @@ interface UserInput {
   role?: AppRole;
   class_id?: string | null;
   phone?: string;
+  password?: string;
+  must_change_password?: boolean;
 }
 
 const ROLES: AppRole[] = ["admin", "academic", "teacher", "counselor", "student"];
@@ -27,6 +29,13 @@ const MAX_BATCH = 500;
 function emailFor(loginNo: string): string {
   const domain = Deno.env.get("AUTH_EMAIL_DOMAIN") ?? "health.local";
   return `${loginNo.trim().toLowerCase()}@${domain}`;
+}
+
+function normalizePassword(value: unknown): string {
+  const v = typeof value === "string" ? value : "";
+  assert(v.length >= 8 && v.length <= 72, "密码需为 8-72 位");
+  assert(/[A-Za-z]/.test(v) && /[0-9]/.test(v), "密码必须同时包含字母和数字");
+  return v;
 }
 
 function tempPassword(): string {
@@ -61,7 +70,8 @@ async function createOne(
   const { data: existing } = await db.from("profiles").select("id").ilike("login_no", loginNo).maybeSingle();
   if (existing) throw new HttpError(409, "CONFLICT", `工号/学号 ${loginNo} 已存在`);
 
-  const password = tempPassword();
+  const password = input.password ? normalizePassword(input.password) : tempPassword();
+  const mustChange = input.must_change_password !== false;
   const { data, error } = await db.auth.admin.createUser({
     email: emailFor(loginNo),
     password,
@@ -80,7 +90,7 @@ async function createOne(
     phone: input.phone ?? null,
     email: emailFor(loginNo),
     is_active: true,
-    must_change_password: true,
+    must_change_password: mustChange,
   });
 
   if (profileError) {
@@ -275,6 +285,50 @@ Deno.serve((req) =>
           entity: "profile", entityId: userId, ip: clientIp(req),
         });
         return ok({ user_id: userId, is_active: active }, requestId);
+      }
+
+      case "set_password": {
+        const userId = String(body.user_id ?? "");
+        assert(userId, "缺少 user_id");
+        const password = body.password ? normalizePassword(body.password) : tempPassword();
+        const mustChange = body.must_change_password !== false;
+        const { data: target } = await db.from("profiles")
+          .select("id, login_no, full_name").eq("id", userId).maybeSingle();
+        if (!target) throw new HttpError(404, "NOT_FOUND", "用户不存在");
+        const { error } = await db.auth.admin.updateUserById(userId, { password });
+        if (error) throw new HttpError(400, "VALIDATION_FAILED", error.message);
+        await db.from("profiles").update({ must_change_password: mustChange }).eq("id", userId);
+        await writeLog(db, {
+          actor: profile, action: "set_password", module: "user", entity: "profile",
+          entityId: userId, detail: { login_no: target.login_no, must_change_password: mustChange }, ip: clientIp(req),
+        });
+        return ok({ user_id: userId, login_no: target.login_no, full_name: target.full_name,
+          temp_password: password, must_change_password: mustChange }, requestId);
+      }
+
+      case "batch_password": {
+        const ids = Array.isArray(body.user_ids) ? body.user_ids.map((x) => String(x)) : [];
+        assert(ids.length > 0 && ids.length <= 200, "单次需选择 1-200 个账号");
+        const password = body.password ? normalizePassword(body.password) : tempPassword();
+        const mustChange = body.must_change_password !== false;
+        const { data: targets } = await db.from("profiles")
+          .select("id, login_no, full_name").in("id", ids);
+        const found = targets ?? [];
+        const result: Array<{ user_id: string; login_no: string; full_name: string; temp_password: string }> = [];
+        const errors: Array<{ user_id: string; error: string }> = [];
+        for (const target of found) {
+          const { error } = await db.auth.admin.updateUserById(target.id, { password });
+          if (error) { errors.push({ user_id: target.id, error: error.message }); continue; }
+          await db.from("profiles").update({ must_change_password: mustChange }).eq("id", target.id);
+          result.push({ user_id: target.id, login_no: target.login_no, full_name: target.full_name, temp_password: password });
+        }
+        await writeLog(db, {
+          actor: profile, action: "batch_password", module: "user", entity: "profile",
+          detail: { requested: ids.length, success: result.length, failed: errors.length,
+            must_change_password: mustChange }, ip: clientIp(req),
+        });
+        return ok({ total: ids.length, success: result.length, failed: errors.length,
+          password, must_change_password: mustChange, users: result, errors }, requestId);
       }
 
       case "reset_password": {

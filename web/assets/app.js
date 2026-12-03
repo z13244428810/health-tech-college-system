@@ -31,7 +31,7 @@
     { title: "概览", items: [{ id: "dashboard", label: "工作台", icon: "⌂" }] },
     {
       title: "资产与耗材", items: [
-        { id: "assets", label: "资产台账", icon: "▦" },
+        { id: "assets", label: "房间资产", icon: "▦" },
         { id: "rooms", label: "房间视图", icon: "⬡" },
         { id: "loans", label: "借出与归还", icon: "⇄" },
         { id: "repairs", label: "报修工单", icon: "⚑" },
@@ -62,7 +62,7 @@
 
   const TITLES = {
     dashboard: ["工作台", "今日概览与待办"],
-    assets: ["资产台账", "耗材、设备与总价"],
+    assets: ["房间资产台账", "按房间查看设备与数量"],
     rooms: ["房间视图", "按房间查看全部物件"],
     loans: ["借出与归还", "整借整还 · 审批留痕"],
     repairs: ["报修工单", "SLA 时限与处理进度"],
@@ -741,12 +741,13 @@
           return null;
         }
       };
-      const [semester, profiles, classes, rooms, assets, loans, loanItems, loanSteps, repairs, schedules, changes, tasks, leaves, grants, notifications, operationLogs, exportLogs, exportWeekly, operationWeekly, moduleDistribution] = await Promise.all([
-        q("semesters", "id, name, is_current", (r) => r.eq("is_current", true).maybeSingle()),
+      const [semester, profiles, classes, rooms, assets, roomAssets, loans, loanItems, loanSteps, repairs, schedules, changes, overrides, tasks, leaves, grants, notifications, operationLogs, exportLogs, exportWeekly, operationWeekly, moduleDistribution] = await Promise.all([
+        q("semesters", "id, name, start_date, end_date, is_current", (r) => r.eq("is_current", true).maybeSingle()),
         q("profiles", "id, login_no, full_name, role, class_id, phone, email, is_active, must_change_password"),
         q("classes", "id, name, grade, major, head_teacher_id, counselor_id", (r) => r.is("deleted_at", null).eq("is_active", true)),
         q("v_room_summary"),
         q("v_asset_ledger"),
+        q("v_room_asset_detail"),
         q("asset_loans", "*"),
         q("asset_loan_items", "*"),
         q("asset_loan_steps", "*"),
@@ -769,13 +770,16 @@
       };
       this.currentSemesterId = (semester && semester.id) || "11111111-1111-1111-1111-111111111101";
       this.currentSemesterName = (semester && semester.name) || "2026-2027-1";
+      this.currentSemester = semester || { id: this.currentSemesterId, name: this.currentSemesterName, start_date: "2026-09-01", end_date: "2027-01-15" };
       apply("users", profiles);
       apply("classes", classes);
       apply("rooms", rooms);
       apply("assets", assets);
+      apply("roomAssets", roomAssets);
       apply("repairs", repairs);
       apply("schedules", schedules);
       apply("changes", changes);
+      apply("overrides", overrides);
       apply("tasks", tasks);
       const pName = (id) => (profiles || []).find((x) => x.id === id)?.full_name || "—";
       const pLogin = (id) => (profiles || []).find((x) => x.id === id)?.login_no || "—";
