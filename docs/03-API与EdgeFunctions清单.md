@@ -60,6 +60,7 @@ X-Request-Id: <uuid>        # 可选，用于日志串联
 | 14 | `export-job` | 所有登录用户 | 生成 csv/xlsx，写 Storage 与导出日志 | `module`, `filters`, `format` | 下载 URL 或 `job_id` |
 | 15 | `site-config` | admin | 修改标题/副标题/Logo/SLA，留痕并清理旧 Logo | `title`, `subtitle`, `logo_path`, `sla` | 新配置 |
 | 16 | `cron-maintenance` | 定时任务（`x-cron-secret`） | 临期/逾期/SLA 扫描、日志归档、冗余文件清理 | `job` | 扫描计数 |
+| 17 | `asset-admin` | admin | 资产台账新增、删除 | `action`(create/delete), `asset`, `asset_id` | 资产摘要 / 删除结果 |
 
 > 命名与目录一致：`supabase/functions/<name>/index.ts`。共享代码在 `supabase/functions/_shared/`。
 
@@ -141,6 +142,8 @@ X-Request-Id: <uuid>        # 可选，用于日志串联
 
 | action | 角色 | 说明 |
 |---|---|---|
+| `create` | admin | 新增房间；编号在用唯一 |
+| `update` | admin | 编辑房间资料；编号在用唯一 |
 | `merge` | admin | 源房间资产并入目标房间，源房间软删除 |
 | `delete` | admin | 有资产/预占时拒绝 |
 | `transfer_submit` | admin / academic / teacher | 发起调拨，进入待审批 |
@@ -228,6 +231,11 @@ X-Request-Id: <uuid>        # 可选，用于日志串联
 - `job=archive`：`fn_archive_logs(6)`。
 - `job=cleanup`：删除 `imports` 桶中 90 天前且已生成报告的原始文件；保留结构化数据与报告。
 - 建议 `pg_cron` 每 15 分钟跑 reminders，每月 1 日跑 archive/cleanup。
+
+### 3.17 `asset-admin`
+
+- `create`：校验品名、编号唯一、房间存在；写 `assets`，指定房间时同步写 `room_assets`；分布写入失败回滚资产。
+- `delete`：存在借出记录（`asset_loan_items`）时拒绝；否则删除资产（`room_assets` 级联），写日志。
 
 ## 4. PostgREST 读接口（示例）
 

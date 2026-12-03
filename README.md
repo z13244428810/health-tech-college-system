@@ -75,7 +75,7 @@ python3 -m http.server 8765
 │   ├── .env.example               # Edge secrets 模板
 │   └── functions/
 │       ├── _shared/               # http / auth / log / sheets 公共模块
-│       └── */index.ts             # 16 个 Edge Functions
+│       └── */index.ts             # 17 个 Edge Functions
 ├── web/                           # GitHub Pages 静态站
 │   ├── index.html                 # 登录壳 + 主应用 + CSP
 │   ├── 404.html                   # 深链接回退
@@ -176,12 +176,13 @@ window.APP_CONFIG = {
 | --- | --- | --- |
 | `admin-users` | bootstrap、建号、批量导入、改角色、启停、重置密码 | 仅 admin；最后一个管理员不可移除；bootstrap 需口令且系统无 admin |
 | `import-assets` | 资产表格导入、字段映射、错误行、导入报告 | admin/academic；分布写入失败补偿删除 |
+| `asset-admin` | 资产台账新增、删除 | 仅 admin；编号唯一；有借出记录拒绝删除；写日志 |
 | `schedule-import` | 课表导入、冲突入队 | 同学期/星期/时间/周次重叠；班级、教师、教室三类冲突 |
 | `schedule-conflict-review` | 冲突放行/驳回 | 仅 admin；冻结优先，冻结期不得放行 |
 | `schedule-change-review` | 调窜课两级审批 | academic → admin；通过后写 override 并更新课表 |
 | `asset-loan-decide` | 借出审批/驳回/归还 | 提交预占、通过扣减、整借整还、行锁防超借 |
 | `asset-repair-action` | 报修状态机、派单、转派、挂起、关联台账 | 合法状态迁移、SLA、处理留痕 |
-| `room-admin` | 房间增改、合并、删除、调拨审批 | 有资产禁止直接删除；调拨需审批 |
+| `room-admin` | 房间新增、编辑、合并、删除、调拨审批 | 仅 admin 增改删；有资产禁止直接删除；调拨需审批 |
 | `attendance-save` | 出勤批量写入 | 教师授课班级或白名单学生；班级+课程必填 |
 | `leave-review` | 请假审批与出勤联动 | 通过后区间出勤统一改 `excused` |
 | `upload-grant` | 学生上传白名单授予/回收 | 仅 admin；范围限该生所在班 |
@@ -232,10 +233,10 @@ tsc --noEmit --noCheck --target es2022 --module esnext \
 - `007_grants.sql` 已在真实项目执行；补齐表级 GRANT 后，`authenticated` 与 `service_role` 的 PostgREST 请求均正常
 - `008_fix_attendance_jsonb.sql` 已在真实项目执行；出勤保存、默认全勤与异常覆盖已通过线上验收
 - 8 个 SQL 文件同时通过 PostgreSQL 语法解析（`pglast`）
-- 16 个 Edge Functions 与 4 个共享模块通过 TypeScript 语法解析（`tsc --noCheck`，非类型检查）
+- 17 个 Edge Functions 与 4 个共享模块通过 TypeScript 语法解析（`tsc --noCheck`，非类型检查）
 - 前端 4 个 JS 文件通过 `node --check`
 - Playwright 遍历管理员 15 个页面、教师 13 个页面、学生 5 个页面，无 console/page error
-- 关键交互已验证：借出审批、设置标题保存、权限矩阵弹窗、课表冲突特批、教师调窜课、学生差异化页面
+- 关键交互已验证：借出审批、设置标题保存、权限矩阵弹窗、课表冲突特批、教师调窜课、学生差异化页面；管理员新增/删除房间与房内资产已线上验收
 
 尚未完成/需在真实环境联调：
 
