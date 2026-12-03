@@ -1,6 +1,6 @@
 # 数据库设计与 RLS 策略
 
-> 配套文件：`sql/001_schema.sql`、`002_functions.sql`、`003_rls.sql`、`004_views.sql`、`005_seed.sql`、`006_storage.sql`、`007_grants.sql`。  
+> 配套文件：`sql/001_schema.sql`、`002_functions.sql`、`003_rls.sql`、`004_views.sql`、`005_seed.sql`、`006_storage.sql`、`007_grants.sql`、`008_fix_attendance_jsonb.sql`。  
 > 本文说明设计意图与约束，字段级定义以 SQL 为准。
 
 ## 1. 设计原则
@@ -228,6 +228,7 @@ psql "$DATABASE_URL" -f sql/004_views.sql
 psql "$DATABASE_URL" -f sql/005_seed.sql
 psql "$DATABASE_URL" -f sql/006_storage.sql
 psql "$DATABASE_URL" -f sql/007_grants.sql
+psql "$DATABASE_URL" -f sql/008_fix_attendance_jsonb.sql
 ```
 
 验证建议：
