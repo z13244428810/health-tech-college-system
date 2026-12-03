@@ -21,7 +21,7 @@ interface UserInput {
   phone?: string;
 }
 
-const ROLES: AppRole[] = ["admin", "academic", "teacher", "student"];
+const ROLES: AppRole[] = ["admin", "academic", "teacher", "counselor", "student"];
 const MAX_BATCH = 500;
 
 function emailFor(loginNo: string): string {
@@ -44,7 +44,7 @@ function normalizeLoginNo(value: unknown): string {
 
 function normalizeRole(value: unknown): AppRole {
   const role = value as AppRole;
-  assert(ROLES.includes(role), "角色只能是 admin/academic/teacher/student");
+  assert(ROLES.includes(role), "角色只能是 admin/academic/teacher/counselor/student");
   return role;
 }
 

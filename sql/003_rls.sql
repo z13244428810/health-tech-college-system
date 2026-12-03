@@ -26,7 +26,7 @@ using (
     or public.is_admin()
     or public.is_academic()
     or (
-      public.current_role() = 'teacher'
+      public.current_role() in ('teacher', 'counselor')
       and role = 'student'
       and class_id in (select public.my_class_ids())
     )
@@ -426,7 +426,7 @@ using (
   and (
     public.is_academic()
     or student_id = auth.uid()
-    or (public.current_role() = 'teacher' and class_id in (select public.my_class_ids()))
+    or (public.current_role() in ('teacher', 'counselor') and class_id in (select public.my_class_ids()))
   )
 );
 -- 无写策略：上传走 fn_attendance_upsert（校验教师/白名单学生）
@@ -441,7 +441,7 @@ using (
   and (
     public.is_academic()
     or student_id = auth.uid()
-    or (public.current_role() = 'teacher' and class_id in (select public.my_class_ids()))
+    or (public.current_role() in ('teacher', 'counselor') and class_id in (select public.my_class_ids()))
   )
 );
 

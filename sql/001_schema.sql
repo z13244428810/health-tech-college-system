@@ -10,7 +10,7 @@ begin;
 create extension if not exists pgcrypto;
 
 do $$ begin
-  create type public.app_role as enum ('admin', 'academic', 'teacher', 'student');
+  create type public.app_role as enum ('admin', 'academic', 'teacher', 'counselor', 'student');
 exception when duplicate_object then null; end $$;
 
 do $$ begin
@@ -27,6 +27,7 @@ create table if not exists public.classes (
   grade           text,
   major           text,
   head_teacher_id uuid,                       -- FK 在 profiles 建表后补
+  counselor_id    uuid,                       -- 辅导员，FK 在 profiles 建表后补
   is_active       boolean not null default true,
   deleted_at      timestamptz,
   created_at      timestamptz not null default now(),
@@ -59,6 +60,16 @@ do $$ begin
     alter table public.classes
       add constraint classes_head_teacher_fk
       foreign key (head_teacher_id) references public.profiles (id) on delete set null;
+  end if;
+end $$;
+
+do $$ begin
+  if not exists (
+    select 1 from pg_constraint where conname = 'classes_counselor_fk'
+  ) then
+    alter table public.classes
+      add constraint classes_counselor_fk
+      foreign key (counselor_id) references public.profiles (id) on delete set null;
   end if;
 end $$;
 

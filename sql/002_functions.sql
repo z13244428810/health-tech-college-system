@@ -149,6 +149,8 @@ as $$
   union
   select s.class_id from public.schedules s where s.teacher_id = auth.uid()
   union
+  select c.id from public.classes c where c.counselor_id = auth.uid() and c.deleted_at is null
+  union
   select p.class_id from public.profiles p where p.id = auth.uid() and p.class_id is not null
 $$;
 
@@ -203,6 +205,7 @@ begin
     when 'admin' then 'school'::public.data_scope
     when 'academic' then 'school'::public.data_scope
     when 'teacher' then 'class'::public.data_scope
+    when 'counselor' then 'class'::public.data_scope
     else 'self'::public.data_scope
   end;
   return new;
@@ -1162,16 +1165,19 @@ language plpgsql
 security definer
 set search_path = public, pg_temp
 as $$
-declare v_l public.leave_requests; v_role public.app_role; v_head uuid;
+declare v_l public.leave_requests; v_role public.app_role; v_head uuid; v_counselor uuid;
 begin
-  v_role := public.fn_assert_actor(p_actor, array['admin','academic','teacher']);
+  v_role := public.fn_assert_actor(p_actor, array['admin','academic','teacher','counselor']);
   select * into v_l from public.leave_requests where id = p_leave_id for update;
   if not found then raise exception '请假单不存在'; end if;
   if v_l.status <> 'pending' then raise exception '当前状态不可审批'; end if;
 
-  select head_teacher_id into v_head from public.classes where id = v_l.class_id;
+  select head_teacher_id, counselor_id into v_head, v_counselor from public.classes where id = v_l.class_id;
   if v_role = 'teacher' and p_actor is distinct from v_head then
-    raise exception '仅班主任或教务可审批该请假';
+    raise exception '仅班主任、辅导员或教务可审批该请假';
+  end if;
+  if v_role = 'counselor' and p_actor is distinct from v_counselor then
+    raise exception '仅该班辅导员、班主任或教务可审批该请假';
   end if;
 
   if p_approve then
@@ -1372,6 +1378,7 @@ begin
     jsonb_build_object('start', new.start_date, 'end', new.end_date));
   perform public.fn_notify(
     coalesce(
+      (select counselor_id from public.classes where id = new.class_id),
       (select head_teacher_id from public.classes where id = new.class_id),
       (select id from public.profiles where role = 'admin' and is_active order by created_at limit 1)),
     '新的请假申请', '学生请假待审批', 'leave_submitted', 'leave_requests', new.id::text);

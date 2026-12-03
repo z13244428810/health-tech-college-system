@@ -4,7 +4,7 @@
 
 - 前端：原生 HTML/CSS/JS，无构建步骤，Hash 路由，支持 GitHub Pages 子路径刷新
 - 后端：PostgreSQL + RLS 兜底，敏感写操作统一走 Edge Functions
-- 角色：`admin`（管理员）、`academic`（教务）、`teacher`（教师）、`student`（学生）
+- 角色：`admin`（管理员）、`academic`（教务）、`teacher`（教师）、`counselor`（辅导员）、`student`（学生）
 - 数据范围：`school`（全校）、`class`（班级）、`self`（本人）
 - 目标规模：< 1000 人；按 Supabase 免费/低配套餐做容量假设
 
@@ -71,7 +71,8 @@ python3 -m http.server 8765
 │   ├── 007_grants.sql             # public schema 表/序列/函数 GRANT
 │   ├── 008_fix_attendance_jsonb.sql # 已有库的出勤函数热修复
 │   ├── 009_fix_leave_notify_null.sql # 请假通知空接收人修复
-│   └── 010_role_permissions.sql     # 角色页面权限字段
+│   ├── 010_role_permissions.sql     # 角色页面权限字段
+│   └── 011_counselor_role.sql       # 辅导员角色、班级辅导员、本班请假审批
 ├── supabase/
 │   ├── config.toml                # CLI 配置（admin-users 关闭网关 JWT）
 │   ├── .env.example               # Edge secrets 模板
@@ -101,6 +102,7 @@ python3 -m http.server 8765
 8. `sql/008_fix_attendance_jsonb.sql`（仅已有库需要；新装库的 `002_functions.sql` 已包含修复）
 9. `sql/009_fix_leave_notify_null.sql`（仅已有库需要；新装库的 `002_functions.sql` 已包含修复）
 10. `sql/010_role_permissions.sql`（角色页面权限字段；管理员可在“用户与权限 → 权限分配”中配置）
+11. `sql/011_counselor_role.sql`（辅导员角色、班级辅导员字段与本班请假审批；已有库执行）
 
 要求 PostgreSQL 15+。脚本按空库设计，请勿在已有同名对象的库上重复执行。
 
@@ -239,7 +241,7 @@ tsc --noEmit --noCheck --target es2022 --module esnext \
 - `008_fix_attendance_jsonb.sql` 已在真实项目执行；出勤保存、默认全勤与异常覆盖已通过线上验收
 - `009_fix_leave_notify_null.sql` 已在真实项目执行；学生提交请假、管理员收到待审批通知已通过线上验收
 - `010_role_permissions.sql` 已在真实项目执行；教师/教务/学生页面权限由管理员在系统内配置
-- 10 个 SQL 文件同时通过 PostgreSQL 语法解析（`pglast`）
+- 11 个 SQL 文件同时通过 PostgreSQL 语法解析（`pglast`）
 - 18 个 Edge Functions 与 4 个共享模块通过 TypeScript 语法解析（`tsc --noCheck`，非类型检查）
 - 前端 4 个 JS 文件通过 `node --check`
 - Playwright 遍历管理员 15 个页面、教师 13 个页面、学生 5 个页面，无 console/page error

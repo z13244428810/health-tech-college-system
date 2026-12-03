@@ -4,7 +4,7 @@ import { requireUser, assertActor } from "../_shared/auth.ts";
 
 Deno.serve((req) =>
   handle(req, async (req, requestId) => {
-    const { profile, db } = await requireUser(req, ["admin", "academic", "teacher"]);
+    const { profile, db } = await requireUser(req, ["admin", "academic", "teacher", "counselor"]);
     const body = await readJson<{
       actor_uid?: string;
       leave_id?: string;

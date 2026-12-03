@@ -2,7 +2,7 @@
 // 班级主数据：管理员新增、编辑、删除；删除前校验关联。
 
 import { handle, readJson, assert, ok, HttpError, clientIp } from "../_shared/http.ts";
-import { requireUser, assertActor } from "../_shared/auth.ts";
+import { requireUser, assertActor, serviceClient } from "../_shared/auth.ts";
 import { writeLog } from "../_shared/log.ts";
 
 interface ClassInput {
@@ -10,6 +10,7 @@ interface ClassInput {
   grade?: string | null;
   major?: string | null;
   head_teacher_id?: string | null;
+  counselor_id?: string | null;
 }
 
 function normalize(input: ClassInput) {
@@ -20,8 +21,16 @@ function normalize(input: ClassInput) {
     grade: input.grade ? String(input.grade).trim().slice(0, 20) : null,
     major: input.major ? String(input.major).trim().slice(0, 60) : null,
     head_teacher_id: input.head_teacher_id || null,
+    counselor_id: input.counselor_id || null,
     is_active: true,
   };
+}
+
+async function assertCounselor(db: ReturnType<typeof serviceClient>, id: string | null) {
+  if (!id) return null;
+  const { data } = await db.from("profiles").select("role, is_active").eq("id", id).maybeSingle();
+  assert(data?.role === "counselor" && data.is_active, "指定的辅导员账号无效或已停用");
+  return id;
 }
 
 Deno.serve((req) =>
@@ -38,11 +47,12 @@ Deno.serve((req) =>
     switch (body.action) {
       case "create": {
         const data = normalize(body.class ?? {});
+        await assertCounselor(db, data.counselor_id);
         const { data: dup } = await db.from("classes").select("id")
           .ilike("name", data.name).is("deleted_at", null).maybeSingle();
         if (dup) throw new HttpError(409, "CONFLICT", `班级「${data.name}」已存在`);
         const { data: created, error } = await db.from("classes").insert(data)
-          .select("id, name, grade, major, head_teacher_id").single();
+          .select("id, name, grade, major, head_teacher_id, counselor_id").single();
         if (error) throw new HttpError(400, "VALIDATION_FAILED", error.message);
         await writeLog(db, {
           actor: profile, action: "create", module: "class", entity: "class",
@@ -54,11 +64,12 @@ Deno.serve((req) =>
       case "update": {
         assert(body.class_id, "缺少 class_id");
         const data = normalize(body.class ?? {});
+        await assertCounselor(db, data.counselor_id);
         const { data: dup } = await db.from("classes").select("id")
           .ilike("name", data.name).is("deleted_at", null).neq("id", body.class_id).maybeSingle();
         if (dup) throw new HttpError(409, "CONFLICT", `班级「${data.name}」已存在`);
         const { data: updated, error } = await db.from("classes").update(data)
-          .eq("id", body.class_id).select("id, name, grade, major, head_teacher_id").single();
+          .eq("id", body.class_id).select("id, name, grade, major, head_teacher_id, counselor_id").single();
         if (error) throw new HttpError(400, "VALIDATION_FAILED", error.message);
         await writeLog(db, {
           actor: profile, action: "update", module: "class", entity: "class",

@@ -78,7 +78,7 @@
     return A.toolbar(children);
   }
 
-  function ROLE_NAME(r) { return { admin: "管理员", academic: "教务", teacher: "教师", student: "学生" }[r] || r; }
+  function ROLE_NAME(r) { return { admin: "管理员", academic: "教务", teacher: "教师", counselor: "辅导员", student: "学生" }[r] || r; }
   function relTime(v) { return A.relTime(v); }
   function num(v) { return A.num(v); }
   function todayCoursesForTeacher(st, p) {
@@ -91,6 +91,7 @@
     const st = A.store;
     const p = A.profile;
     if (A.isStudent()) return studentDashboard(A);
+    if (A.isCounselor()) return counselorDashboard(A);
     const hour = new Date().getHours();
     const greet = hour < 11 ? "早上好" : hour < 14 ? "中午好" : hour < 18 ? "下午好" : "晚上好";
     const pendingLoans = st.loans.filter((x) => x.status === "pending").length;
@@ -196,6 +197,57 @@
     return h("div", {}, hero, stats, h("div", { class: "grid grid-2 mt-16", style: "grid-template-columns:1.35fr .65fr" }, todoCard, quick), h("div", { class: "mt-16" }, roomsCard));
   };
 
+  function counselorDashboard(A) {
+    const st = A.store;
+    const p = A.profile;
+    const classes = st.classes.filter((c) => c.counselor_id === p.id);
+    const ids = new Set(classes.map((c) => c.id));
+    const students = (st.users || []).filter((u) => u.role === "student" && ids.has(u.class_id));
+    const leaves = (st.leaves || []).filter((x) => ids.has(x.class_id));
+    const pending = leaves.filter((x) => x.status === "pending");
+    const hour = new Date().getHours();
+    const greet = hour < 11 ? "早上好" : hour < 14 ? "中午好" : hour < 18 ? "下午好" : "晚上好";
+
+    const pendingBody = pending.length
+      ? h("div", { class: "todo-list" }, pending.slice(0, 6).map((x) => h("div", { class: "todo" },
+        h("span", { class: "t-dot" }),
+        h("div", { class: "t-body" }, h("b", {}, `${x.student_name || "学生"} · ${x.start_date} 至 ${x.end_date}`), h("span", {}, `${x.class_name || ""} · ${x.reason || ""}`)),
+        h("div", { class: "flex" },
+          h("button", { class: "btn btn-sm btn-primary", onclick: () => reviewLeave(A, x, "approved") }, "通过"),
+          h("button", { class: "btn btn-sm btn-ghost", onclick: () => reviewLeave(A, x, "rejected") }, "驳回")))))
+      : A.empty("暂无待审批请假");
+
+    const classBody = classes.length
+      ? h("div", { class: "todo-list" }, classes.map((c) => h("div", { class: "todo" },
+        h("span", { class: "t-dot blue" }),
+        h("div", { class: "t-body" }, h("b", {}, c.name), h("span", {}, `${c.grade || ""} · ${c.major || ""}`)),
+        h("span", { class: "badge info" }, `${students.filter((u) => u.class_id === c.id).length} 人`))))
+      : A.alert("还没有负责的班级。请管理员在“用户与权限 → 班级管理”里给班级指定辅导员。", "warn");
+
+    const hero = h("div", { class: "hero" },
+      h("div", { class: "hero-actions" }, A.can("leave") ? h("button", { class: "btn btn-primary btn-sm", onclick: () => A.go("leave") }, "请假审批") : null),
+      h("p", { class: "small", style: "opacity:.6" }, `${fmtDate(new Date())} · ${ROLE_NAME(p.role)}视角`),
+      h("h2", {}, `${greet}，${p.full_name}`),
+      h("p", {}, `负责 ${classes.length} 个班级、${students.length} 名学生；当前有 ${pending.length} 条请假待审批。`),
+      h("div", { class: "hero-meta" },
+        h("div", {}, h("b", {}, classes.length), h("span", {}, "负责班级")),
+        h("div", {}, h("b", {}, students.length), h("span", {}, "分管学生")),
+        h("div", {}, h("b", {}, pending.length), h("span", {}, "待审批请假")),
+        h("div", {}, h("b", {}, leaves.filter((x) => x.status === "approved").length), h("span", {}, "已通过"))));
+
+    const stats = h("div", { class: "grid grid-4 mt-16" },
+      stat("负责班级", classes.length, "▦", "由管理员分配"),
+      stat("分管学生", students.length, "♟", "本班学生"),
+      stat("待审批请假", pending.length, "✓", "需辅导员处理", pending.length ? "warn" : ""),
+      stat("已通过请假", leaves.filter((x) => x.status === "approved").length, "◔", "已联动准假", "info"));
+
+    const grid = h("div", { class: "grid grid-2 mt-16", style: "grid-template-columns:1.1fr .9fr" },
+      card("待审批请假", pendingBody, { tight: true, actions: [h("button", { class: "btn btn-sm btn-ghost", onclick: () => A.go("leave") }, "全部")] }),
+      card("我的班级", classBody, { tight: true }));
+
+    return h("div", {}, hero, stats, grid);
+  }
+
   function studentDashboard(A) {
     const st = A.store;
     const p = A.profile;
@@ -207,7 +259,9 @@
     const pendLeave = leaves.filter((x) => x.status === "pending").length;
 
     const hero = h("div", { class: "hero" },
-      h("div", { class: "hero-actions" }, h("button", { class: "btn btn-ghost btn-sm", onclick: () => A.go("schedule") }, "查看课表")),
+      h("div", { class: "hero-actions" },
+        A.can("leave") ? h("button", { class: "btn btn-primary btn-sm", onclick: () => leaveForm(A) }, "请假申请") : null,
+        h("button", { class: "btn btn-ghost btn-sm", onclick: () => A.go("schedule") }, "查看课表")),
       h("p", { class: "small", style: "opacity:.6" }, `${fmtDate(new Date())} · ${["周日", "周一", "周二", "周三", "周四", "周五", "周六"][new Date().getDay()]} · 学生视角`),
       h("h2", {}, `你好，${p.full_name}`),
       h("p", {}, `今天有 ${todayCourses.length} 门课。请假需提交审批，通过后出勤自动记为准假。`),
@@ -242,7 +296,7 @@
       : A.empty("暂无请假记录");
     const leaveCard = card("我的请假", leaveBody, {
       tight: true,
-      actions: [h("button", { class: "btn btn-sm btn-ghost", onclick: () => A.go("leave") }, "提交请假")],
+      actions: A.can("leave") ? [h("button", { class: "btn btn-sm btn-ghost", onclick: () => A.go("leave") }, "提交请假")] : [],
     });
 
     const noticeBody = A.visibleNotifications().slice(0, 3).map((n) => h("div", { class: "todo" },
@@ -1194,10 +1248,17 @@
       ? allLeaves.filter((x) => x.student_id === A.profile.id || x.student_name === A.profile.full_name)
       : allLeaves;
     const rows = scoped.filter((x) => !A.ui.leave.status || x.status === A.ui.leave.status);
+    const canReview = (x) => {
+      if (A.isAdmin() || A.isAcademic()) return true;
+      const cls = st.classes.find((c) => c.id === x.class_id);
+      if (A.isCounselor()) return cls?.counselor_id === A.profile.id;
+      if (A.isTeacher()) return cls?.head_teacher_id === A.profile.id;
+      return false;
+    };
     return h("div", {},
-      page(A.isStudent() ? "我的请假" : "请假审批", "通过后自动把区间内出勤改为“准假”；学生上传不能替代审批", [
-        A.isStudent() ? h("button", { class: "btn btn-primary", onclick: () => leaveForm(A) }, "提交请假") : null,
-        h("button", { class: "btn btn-ghost", onclick: () => A.go("attendance") }, "出勤记录"),
+      page(A.isStudent() ? "我的请假" : "请假审批", A.isCounselor() ? "审批本班学生请假；通过后区间内出勤自动记为“准假”" : "通过后自动把区间内出勤改为“准假”；学生上传不能替代审批", [
+        A.isStudent() && A.can("leave") ? h("button", { class: "btn btn-primary", onclick: () => leaveForm(A) }, "提交请假") : null,
+        A.can("attendance") ? h("button", { class: "btn btn-ghost", onclick: () => A.go("attendance") }, "出勤记录") : null,
       ]),
       h("div", { class: "grid grid-4" },
         stat("待审批", scoped.filter((x) => x.status === "pending").length, "✓", "", "warn"),
@@ -1212,8 +1273,8 @@
           { title: "事由", key: "reason" },
           { title: "状态", render: (x) => b(x.status) },
           { title: "", render: (x) => h("div", { class: "flex" },
-            x.status === "pending" && !A.isStudent() ? h("button", { class: "btn btn-sm btn-primary", onclick: () => reviewLeave(A, x, "approved") }, "通过") : null,
-            x.status === "pending" && !A.isStudent() ? h("button", { class: "btn btn-sm btn-ghost", onclick: () => reviewLeave(A, x, "rejected") }, "驳回") : null), width: "130px" },
+            x.status === "pending" && canReview(x) ? h("button", { class: "btn btn-sm btn-primary", onclick: () => reviewLeave(A, x, "approved") }, "通过") : null,
+            x.status === "pending" && canReview(x) ? h("button", { class: "btn btn-sm btn-ghost", onclick: () => reviewLeave(A, x, "rejected") }, "驳回") : null), width: "130px" },
         ], rows, { empty: "暂无请假记录" })));
   };
 
@@ -1343,9 +1404,9 @@
     A.ui.users = A.ui.users || { q: "", role: "" };
     const ui = A.ui.users;
     const rows = st.users.filter((u) => (!ui.role || u.role === ui.role) && (!ui.q || `${u.full_name}${u.login_no}`.toLowerCase().includes(ui.q.toLowerCase())));
-    const counts = ["admin", "academic", "teacher", "student"].map((r) => [r, st.users.filter((u) => u.role === r).length]);
+    const counts = ["admin", "academic", "teacher", "counselor", "student"].map((r) => [r, st.users.filter((u) => u.role === r).length]);
     return h("div", {},
-      page("用户与权限", "管理员可新建、删除、改资料、重置密码、停用账号、维护班级，并分配教师/教务/学生权限", [
+      page("用户与权限", "管理员可新建、删除、改资料、重置密码、停用账号、维护班级，并分配教师/辅导员/教务/学生权限", [
         h("button", { class: "btn btn-ghost", onclick: () => permissionMatrix(A) }, "权限分配"),
         A.isAdmin() ? h("button", { class: "btn btn-ghost", onclick: () => classManager(A) }, "班级管理") : null,
         h("button", { class: "btn btn-ghost", onclick: () => importUsers(A) }, "批量导入"),
@@ -1355,7 +1416,7 @@
       h("div", { class: "card mt-16" },
         filterBar(A, [
           h("input", { class: "input search", placeholder: "搜索姓名 / 工号学号", value: ui.q, onchange: (e) => { ui.q = e.target.value.trim(); A.render(); } }),
-          h("select", { class: "select", onchange: (e) => { ui.role = e.target.value; A.render(); } }, selectOptions([{ value: "admin", label: "管理员" }, { value: "academic", label: "教务" }, { value: "teacher", label: "教师" }, { value: "student", label: "学生" }], ui.role, "全部角色")),
+          h("select", { class: "select", onchange: (e) => { ui.role = e.target.value; A.render(); } }, selectOptions([{ value: "admin", label: "管理员" }, { value: "academic", label: "教务" }, { value: "teacher", label: "教师" }, { value: "counselor", label: "辅导员" }, { value: "student", label: "学生" }], ui.role, "全部角色")),
           h("span", { class: "spacer" }), h("span", { class: "small muted" }, `共 ${rows.length} 人`),
         ]),
         table([
@@ -1381,7 +1442,7 @@
       ["tasks", "工作任务"], ["stats", "数据统计"], ["logs", "操作日志"],
       ["notifications", "通知中心"],
     ];
-    const ROLES = [["teacher", "教师"], ["academic", "教务"], ["student", "学生"]];
+    const ROLES = [["teacher", "教师"], ["counselor", "辅导员"], ["academic", "教务"], ["student", "学生"]];
     const stored = A.site?.role_permissions || {};
     const boxes = {};
     const selected = {};
@@ -1431,11 +1492,12 @@
     A.modal({
       title: "角色权限分配", width: "760px",
       body: h("div", { class: "stack" },
-        A.alert("管理员固定拥有全部页面。教师、教务、学生的页面访问权限由管理员在这里勾选；保存后对应账号刷新页面生效。用户管理、系统设置始终仅管理员可用。", "info"),
+        A.alert("管理员固定拥有全部页面。教师、辅导员、教务、学生的页面访问权限由管理员在这里勾选；保存后对应账号刷新页面生效。用户管理、系统设置始终仅管理员可用。", "info"),
         table([
           { title: "页面", render: (x) => h("b", {}, x.label) },
           { title: "管理员", render: () => h("span", { class: "badge" }, "全部") },
           { title: "教师", render: (x) => x.teacher },
+          { title: "辅导员", render: (x) => x.counselor },
           { title: "教务", render: (x) => x.academic },
           { title: "学生", render: (x) => x.student },
         ], rows)),
@@ -1449,12 +1511,13 @@
     A.modal({
       title: "班级管理", width: "900px",
       body: h("div", { class: "stack" },
-        A.alert("班级由管理员自行新增、编辑、删除；删除前需先移除该班学生。", "info"),
+        A.alert("班级由管理员自行新增、编辑、删除；可指定班主任与辅导员。辅导员只能审批自己负责班级的请假。", "info"),
         table([
           { title: "班级名称", render: (c) => h("b", {}, c.name) },
           { title: "年级", render: (c) => c.grade || "—" },
           { title: "专业", render: (c) => c.major || "—" },
           { title: "班主任", render: (c) => st.users.find((u) => u.id === c.head_teacher_id)?.full_name || "—" },
+          { title: "辅导员", render: (c) => st.users.find((u) => u.id === c.counselor_id)?.full_name || "—" },
           { title: "学生数", render: (c) => st.users.filter((u) => u.role === "student" && u.class_id === c.id && u.is_active).length },
           { title: "", render: (c) => h("div", { class: "flex" },
             h("button", { class: "btn btn-sm btn-ghost", onclick: () => classForm(A, c) }, "编辑"),
@@ -1472,16 +1535,19 @@
     const head = h("select", { class: "select" }, selectOptions(
       A.store.users.filter((u) => ["admin", "academic", "teacher"].includes(u.role)).map((u) => ({ value: u.id, label: `${u.full_name}（${u.login_no}）` })),
       existing?.head_teacher_id || "", "暂不指定"));
+    const counselor = h("select", { class: "select" }, selectOptions(
+      A.store.users.filter((u) => u.role === "counselor").map((u) => ({ value: u.id, label: `${u.full_name}（${u.login_no}）` })),
+      existing?.counselor_id || "", "暂不指定"));
     A.modal({
       title: existing ? "编辑班级" : "新增班级", width: "620px",
       body: h("div", { class: "stack" },
         field("班级名称", name),
         h("div", { class: "grid grid-2" }, field("年级", grade), field("专业", major)),
-        field("班主任", head),
+        h("div", { class: "grid grid-2" }, field("班主任", head), field("辅导员", counselor)),
         A.alert("删除班级前，请先删除或转移该班学生；有课表、出勤等历史记录时也需先清理。", "info")),
       footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "取消"),
         h("button", { class: "btn btn-primary", onclick: async () => {
-          const payload = { name: name.value.trim(), grade: grade.value.trim() || null, major: major.value.trim() || null, head_teacher_id: head.value || null };
+          const payload = { name: name.value.trim(), grade: grade.value.trim() || null, major: major.value.trim() || null, head_teacher_id: head.value || null, counselor_id: counselor.value || null };
           if (payload.name.length < 2) return toast("班级名称至少 2 个字", "err");
           try {
             if (A.demo) {
@@ -1540,7 +1606,7 @@
     const name = h("input", { class: "input", placeholder: "如 张敏" });
     const login = h("input", { class: "input", placeholder: "如 T2026003 / S2025003" });
     const phone = h("input", { class: "input", placeholder: "可选" });
-    const role = h("select", { class: "select" }, selectOptions([{ value: "admin", label: "管理员" }, { value: "academic", label: "教务" }, { value: "teacher", label: "教师" }, { value: "student", label: "学生" }], "teacher"));
+    const role = h("select", { class: "select" }, selectOptions([{ value: "admin", label: "管理员" }, { value: "academic", label: "教务" }, { value: "teacher", label: "教师" }, { value: "counselor", label: "辅导员" }, { value: "student", label: "学生" }], "teacher"));
     const cls = h("select", { class: "select" }, selectOptions(A.store.classes.map((c) => ({ value: c.id, label: c.name })), "", "学生必选"));
     A.modal({
       title: "新建账号", width: "600px",
@@ -1634,14 +1700,14 @@
   function importUsers(A) {
     A.modal({
       title: "批量导入师生名单", width: "760px",
-      body: h("div", { class: "stack" }, A.alert("字段：工号/学号、姓名、角色、班级。角色可填 admin/academic/teacher/student 或 管理员/教务/教师/学生；学生必须匹配已有班级。", "info"),
+      body: h("div", { class: "stack" }, A.alert("字段：工号/学号、姓名、角色、班级。角色可填 admin/academic/teacher/counselor/student 或 管理员/教务/教师/辅导员/学生；学生必须匹配已有班级。", "info"),
         h("div", { class: "flex" }, h("button", { class: "btn btn-ghost", onclick: () => downloadCsv("用户导入模板.csv", ["工号学号", "姓名", "角色", "班级"], []) }, "下载模板")),
         h("textarea", { class: "textarea", id: "user-import", placeholder: "T2026003,张敏,teacher,2025级护理1班\nS2025003,刘洋,student,2025级护理1班" })),
       footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "取消"),
         h("button", { class: "btn btn-primary", onclick: async () => {
           const text = document.getElementById("user-import").value.trim();
           if (!text) return toast("请粘贴名单", "err");
-          const roleMap = { "管理员": "admin", "教务": "academic", "教师": "teacher", "学生": "student" };
+          const roleMap = { "管理员": "admin", "教务": "academic", "教师": "teacher", "辅导员": "counselor", "学生": "student" };
           const rows = parseCsv(text).map((r) => {
             const [login_no, full_name, roleRaw, cls] = r.map((x) => String(x || "").trim());
             const role = roleMap[roleRaw] || roleRaw;
@@ -1652,7 +1718,7 @@
             if (A.demo) {
               const added = [];
               rows.forEach((r, i) => {
-                if (!["admin", "academic", "teacher", "student"].includes(r.role)) return;
+                if (!["admin", "academic", "teacher", "counselor", "student"].includes(r.role)) return;
                 added.push({ id: "imp-user-" + Date.now() + i, ...r, email: `${r.login_no.toLowerCase()}@health.local`, is_active: true, must_change_password: true });
               });
               A.store.users.push(...added);

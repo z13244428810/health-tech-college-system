@@ -10,7 +10,7 @@ const PAGE_KEYS = new Set([
   "dashboard", "assets", "rooms", "loans", "repairs", "schedule", "changes",
   "attendance", "leave", "tasks", "stats", "logs", "notifications",
 ]);
-const ROLE_KEYS = ["teacher", "academic", "student"] as const;
+const ROLE_KEYS = ["teacher", "academic", "counselor", "student"] as const;
 
 Deno.serve((req) =>
   handle(req, async (req, requestId) => {

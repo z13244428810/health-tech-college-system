@@ -15,14 +15,15 @@
 
   const clone = (v) => (typeof structuredClone === "function" ? structuredClone(v) : JSON.parse(JSON.stringify(v)));
 
-  const ROLE_NAMES = { admin: "管理员", academic: "教务", teacher: "教师", student: "学生" };
-  const ROLE_TONES = { admin: "brand", academic: "info", teacher: "ok", student: "gray" };
+  const ROLE_NAMES = { admin: "管理员", academic: "教务", teacher: "教师", counselor: "辅导员", student: "学生" };
+  const ROLE_TONES = { admin: "brand", academic: "info", teacher: "ok", counselor: "warn", student: "gray" };
 
   const ASSIGNABLE_PAGES = ["dashboard", "assets", "rooms", "loans", "repairs", "schedule", "changes", "attendance", "leave", "tasks", "stats", "logs", "notifications"];
   const ACCESS = {
     admin: ["dashboard", "assets", "rooms", "loans", "repairs", "schedule", "changes", "attendance", "leave", "tasks", "users", "stats", "logs", "notifications", "settings"],
     academic: ["dashboard", "assets", "rooms", "loans", "repairs", "schedule", "changes", "attendance", "leave", "tasks", "stats", "logs", "notifications"],
     teacher: ["dashboard", "assets", "rooms", "loans", "repairs", "schedule", "changes", "attendance", "leave", "tasks", "stats", "notifications"],
+    counselor: ["dashboard", "leave", "attendance", "notifications"],
     student: ["dashboard", "schedule", "attendance", "leave", "notifications"],
   };
 
@@ -478,7 +479,7 @@
       return this.allowedPages().includes(path);
     },
 
-    // 管理员可在“用户与权限”中分配教师/教务/学生的页面访问；管理员始终全部可见
+    // 管理员可在“用户与权限”中分配教师/辅导员/教务/学生的页面访问；管理员始终全部可见
     allowedPages() {
       const role = this.profile?.role;
       if (!role) return [];
@@ -500,6 +501,7 @@
     isAdmin() { return this.profile?.role === "admin"; },
     isAcademic() { return ["admin", "academic"].includes(this.profile?.role); },
     isTeacher() { return this.profile?.role === "teacher"; },
+    isCounselor() { return this.profile?.role === "counselor"; },
     isStudent() { return this.profile?.role === "student"; },
 
     render() {
@@ -687,7 +689,7 @@
       };
       const [profiles, classes, rooms, assets, loans, repairs, schedules, changes, tasks, leaves, grants, notifications, operationLogs, exportLogs] = await Promise.all([
         q("profiles", "id, login_no, full_name, role, class_id, phone, email, is_active, must_change_password"),
-        q("classes", "id, name, grade, major, head_teacher_id", (r) => r.is("deleted_at", null).eq("is_active", true)),
+        q("classes", "id, name, grade, major, head_teacher_id, counselor_id", (r) => r.is("deleted_at", null).eq("is_active", true)),
         q("v_room_summary"),
         q("v_asset_ledger"),
         q("asset_loans", "*"),
