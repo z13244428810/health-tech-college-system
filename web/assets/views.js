@@ -1325,7 +1325,7 @@
     const rows = st.users.filter((u) => (!ui.role || u.role === ui.role) && (!ui.q || `${u.full_name}${u.login_no}`.toLowerCase().includes(ui.q.toLowerCase())));
     const counts = ["admin", "academic", "teacher", "student"].map((r) => [r, st.users.filter((u) => u.role === r).length]);
     return h("div", {},
-      page("用户与权限", "系统自建账号；管理员可新建、改资料、改工号、重置密码、停用账号", [
+      page("用户与权限", "管理员可新建、删除、改资料、重置密码、停用账号，并维护班级", [
         h("button", { class: "btn btn-ghost", onclick: () => permissionMatrix(A) }, "权限矩阵"),
         A.isAdmin() ? h("button", { class: "btn btn-ghost", onclick: () => classManager(A) }, "班级管理") : null,
         h("button", { class: "btn btn-ghost", onclick: () => importUsers(A) }, "批量导入"),

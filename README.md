@@ -75,7 +75,7 @@ python3 -m http.server 8765
 │   ├── .env.example               # Edge secrets 模板
 │   └── functions/
 │       ├── _shared/               # http / auth / log / sheets 公共模块
-│       └── */index.ts             # 17 个 Edge Functions
+│       └── */index.ts             # 18 个 Edge Functions
 ├── web/                           # GitHub Pages 静态站
 │   ├── index.html                 # 登录壳 + 主应用 + CSP
 │   ├── 404.html                   # 深链接回退
@@ -174,8 +174,9 @@ window.APP_CONFIG = {
 
 | 函数 | 职责 | 关键校验 |
 | --- | --- | --- |
-| `admin-users` | bootstrap、建号、批量导入、改角色、启停、重置密码 | 仅 admin；最后一个管理员不可移除；bootstrap 需口令且系统无 admin |
+| `admin-users` | bootstrap、建号、批量导入、改角色、启停、删除、重置密码 | 仅 admin；最后一个管理员不可移除；有业务记录的账号拒绝物理删除 |
 | `import-assets` | 资产表格导入、字段映射、错误行、导入报告 | admin/academic；分布写入失败补偿删除 |
+| `class-admin` | 班级新增、编辑、删除 | 仅 admin；名称唯一；有学生/课表/出勤关联时拒绝删除 |
 | `asset-admin` | 资产台账新增、删除 | 仅 admin；编号唯一；有借出记录拒绝删除；写日志 |
 | `schedule-import` | 课表导入、冲突入队 | 同学期/星期/时间/周次重叠；班级、教师、教室三类冲突 |
 | `schedule-conflict-review` | 冲突放行/驳回 | 仅 admin；冻结优先，冻结期不得放行 |
@@ -233,7 +234,7 @@ tsc --noEmit --noCheck --target es2022 --module esnext \
 - `007_grants.sql` 已在真实项目执行；补齐表级 GRANT 后，`authenticated` 与 `service_role` 的 PostgREST 请求均正常
 - `008_fix_attendance_jsonb.sql` 已在真实项目执行；出勤保存、默认全勤与异常覆盖已通过线上验收
 - 8 个 SQL 文件同时通过 PostgreSQL 语法解析（`pglast`）
-- 17 个 Edge Functions 与 4 个共享模块通过 TypeScript 语法解析（`tsc --noCheck`，非类型检查）
+- 18 个 Edge Functions 与 4 个共享模块通过 TypeScript 语法解析（`tsc --noCheck`，非类型检查）
 - 前端 4 个 JS 文件通过 `node --check`
 - Playwright 遍历管理员 15 个页面、教师 13 个页面、学生 5 个页面，无 console/page error
 - 关键交互已验证：借出审批、设置标题保存、权限矩阵弹窗、课表冲突特批、教师调窜课、学生差异化页面；管理员新增/删除房间与房内资产已线上验收

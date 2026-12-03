@@ -44,7 +44,7 @@ X-Request-Id: <uuid>        # 可选，用于日志串联
 
 | # | 函数 | 允许角色 | 用途 | 关键入参 | 关键出参 |
 |---|---|---|---|---|---|
-| 1 | `admin-users` | admin | 创建/停用/改角色/重置密码/批量导入师生/bootstrap 首个管理员 | `action`, `user`, `rows`, `bootstrap_secret` | 成功数、错误行、临时密码（仅创建时） |
+| 1 | `admin-users` | admin | 创建/删除/停用/改角色/重置密码/批量导入师生/bootstrap 首个管理员 | `action`, `user`, `user_id`, `rows`, `bootstrap_secret` | 成功数、错误行、临时密码（仅创建时） |
 | 2 | `import-assets` | admin | 资产台账导入 | `rows`, `file_name`, `mapping` | 批次统计、错误行、报告路径 |
 | 3 | `schedule-import` | admin / academic | 课表导入、冲突检测、冲突入队 | `semester_id`, `file_name`, `rows` | `imported/conflict/errors`, `batch_id` |
 | 4 | `schedule-conflict-review` | admin | 冲突放行/驳回（冻结期拒绝） | `conflict_id`, `decision`, `note` | 新状态 |
@@ -61,6 +61,7 @@ X-Request-Id: <uuid>        # 可选，用于日志串联
 | 15 | `site-config` | admin | 修改标题/副标题/Logo/SLA，留痕并清理旧 Logo | `title`, `subtitle`, `logo_path`, `sla` | 新配置 |
 | 16 | `cron-maintenance` | 定时任务（`x-cron-secret`） | 临期/逾期/SLA 扫描、日志归档、冗余文件清理 | `job` | 扫描计数 |
 | 17 | `asset-admin` | admin | 资产台账新增、删除 | `action`(create/delete), `asset`, `asset_id` | 资产摘要 / 删除结果 |
+| 18 | `class-admin` | admin | 班级新增、编辑、删除 | `action`(create/update/delete), `class`, `class_id` | 班级摘要 / 删除结果 |
 
 > 命名与目录一致：`supabase/functions/<name>/index.ts`。共享代码在 `supabase/functions/_shared/`。
 
@@ -236,6 +237,11 @@ X-Request-Id: <uuid>        # 可选，用于日志串联
 
 - `create`：校验品名、编号唯一、房间存在；写 `assets`，指定房间时同步写 `room_assets`；分布写入失败回滚资产。
 - `delete`：存在借出记录（`asset_loan_items`）时拒绝；否则删除资产（`room_assets` 级联），写日志。
+
+### 3.18 `class-admin`
+
+- `create` / `update`：校验班级名称在用唯一，写入 `classes`，可指定班主任。
+- `delete`：若仍有学生、课表、出勤、请假或教师授课关联则拒绝；否则软删除并写日志。
 
 ## 4. PostgREST 读接口（示例）
 
