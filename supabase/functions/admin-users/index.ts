@@ -306,9 +306,6 @@ Deno.serve((req) =>
           assert((count ?? 0) > 1, "不能删除最后一个管理员", "BUSINESS_RULE", 422);
         }
         const refs: Array<[string, string]> = [
-          ["attendance_records", "student_id"],
-          ["leave_requests", "student_id"],
-          ["upload_grants", "student_id"],
           ["asset_loans", "applicant_id"],
           ["asset_repairs", "reporter_id"],
           ["schedules", "teacher_id"],

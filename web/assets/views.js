@@ -1547,7 +1547,7 @@
   }
 
   function deleteUser(A, u) {
-    confirm(A, `删除账号「${u.full_name}」？`, "账号和登录权限会一并删除；若该账号已有借出、报修、课表、出勤等业务记录，系统会拒绝删除，请改用停用。", async () => {
+    confirm(A, `删除账号「${u.full_name}」？`, "账号和登录权限会一并删除；该账号的出勤、请假等个人记录会同步清除；若已有借出、报修、课表等历史，系统会拒绝删除，请改用停用。", async () => {
       try {
         if (A.demo) {
           A.store.users = A.store.users.filter((x) => x.id !== u.id);
