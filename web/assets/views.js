@@ -177,15 +177,24 @@
       actions: [h("button", { class: "btn btn-sm btn-ghost", onclick: () => A.go("notifications") }, "全部站内信")],
     });
 
-    const weekBars = [
-      ["资产台账", 78], ["出勤记录", 92], ["课表", 61], ["报修", 44], ["任务", 35],
-    ].map(([label, v]) => h("div", { class: "bar-row" },
-      h("span", {}, label),
-      h("div", { class: "bar-track" }, h("div", { class: "bar-fill", style: `width:${v}%` })),
-      h("span", { class: "num" }, v + "%")));
+    const moduleLabel = { assets: "资产台账", rooms: "房间", loans: "借出", repairs: "报修", schedules: "课表", schedule_changes: "调窜课", attendance: "出勤", tasks: "任务", stats: "统计", operation_logs: "日志" };
+    let dist = (st.moduleDistribution || []).map((x) => ({ module: x.module, rows: Number(x.total_rows || 0) }));
+    if (!dist.length && (st.exportWeekly || []).length) {
+      const agg = {};
+      (st.exportWeekly || []).forEach((x) => { agg[x.module] = (agg[x.module] || 0) + Number(x.total_rows || 0); });
+      dist = Object.entries(agg).map(([module, rows]) => ({ module, rows }));
+    }
+    const distTotal = dist.reduce((s, x) => s + x.rows, 0);
+    const topDist = dist.sort((a, b) => b.rows - a.rows).slice(0, 5);
+    const weekBars = topDist.length
+      ? topDist.map((x) => h("div", { class: "bar-row" },
+        h("span", {}, moduleLabel[x.module] || x.module),
+        h("div", { class: "bar-track" }, h("div", { class: "bar-fill", style: `width:${Math.round(x.rows / Math.max(1, distTotal) * 100)}%` })),
+        h("span", { class: "num" }, num(x.rows))))
+      : [A.empty("暂无导出数据")];
 
-    const quick = card("本周信息处理", h("div", { class: "bars" }, weekBars), {
-      sub: "按模块统计导出与操作占比（演示）",
+    const quick = card("导出模块分布", h("div", { class: "bars" }, weekBars), {
+      sub: "按全量导出条数统计",
     });
 
     const roomsCard = card("房间资产分布", h("div", { class: "stack" },
@@ -271,8 +280,10 @@
         h("div", {}, h("b", {}, pendLeave), h("span", {}, "待审批请假")),
         h("div", {}, h("b", {}, unread), h("span", {}, "未读站内信"))));
 
+    const att = A.myAttendanceStats || null;
+    const attRate = att && att.total ? Math.round((att.present + att.late + att.early) / att.total * 100) : null;
     const stats = h("div", { class: "grid grid-4 mt-16" },
-      stat("本月出勤率", "96.2%", "◔", "较上月 +1.4%"),
+      stat("累计出勤率", attRate === null ? "—" : `${attRate}%`, "◔", att ? `${att.total} 条出勤明细` : "暂无出勤记录"),
       stat("今日课程", todayCourses.length, "▤", "按班级课表"),
       stat("待审批请假", pendLeave, "✓", "通过后联动准假", pendLeave ? "warn" : ""),
       stat("未读站内信", unread, "✉", "审批与提醒", "info"));
@@ -1097,29 +1108,48 @@
   /* ---------------- 出勤 ---------------- */
   A.views.attendance = function (A) {
     const st = A.store;
-    A.ui.att = A.ui.att || { class: "", course: "基础护理学", date: new Date().toISOString().slice(0, 10) };
+    A.ui.att = A.ui.att || { class: "", course: "", date: new Date().toISOString().slice(0, 10), period: "1-2节" };
     const ui = A.ui.att;
+    if (!ui.period) ui.period = "1-2节";
     if (!ui.class || !st.classes.some((c) => c.id === ui.class)) ui.class = st.classes[0]?.id || "";
     const isStudent = A.isStudent();
     if (isStudent) {
       if (!A.demo) A.loadMyAttendance();
       const records = A.demo ? [
-        { attend_date: "2026-12-02", course_name: "基础护理学", status: "present", note: "默认出勤" },
-        { attend_date: "2026-12-01", course_name: "健康评估", status: "late", note: "迟到 8 分钟" },
-        { attend_date: "2026-11-30", course_name: "基础护理学", status: "excused", note: "病假（已审批）" },
+        { attend_date: "2026-12-02", course_name: "基础护理学", period: "1-2节", status: "present", note: "默认出勤" },
+        { attend_date: "2026-12-01", course_name: "健康评估", period: "3-4节", status: "late", note: "迟到 8 分钟" },
+        { attend_date: "2026-11-30", course_name: "基础护理学", period: "1-2节", status: "excused", note: "病假（已审批）" },
       ] : (A.myAttendance || []);
-      const summary = {
+      const full = A.myAttendanceStats || null;
+      const summary = full ? {
+        present: full.present, late: full.late + full.early, absent: full.absent, excused: full.excused, total: full.total,
+      } : {
         present: records.filter((x) => x.status === "present").length,
-        late: records.filter((x) => x.status === "late").length,
+        late: records.filter((x) => x.status === "late" || x.status === "early_leave").length,
         absent: records.filter((x) => x.status === "absent").length,
         excused: records.filter((x) => x.status === "excused").length,
+        total: records.length,
       };
-      return h("div", {}, page("我的出勤", "默认记为出勤；迟到、早退、缺勤、准假由教师上报"),
-        h("div", { class: "grid grid-4" }, stat("出勤", summary.present, "✓"), stat("迟到", summary.late, "!", "", "warn"), stat("缺勤", summary.absent, "×", "", "danger"), stat("准假", summary.excused, "◔", "", "info")),
-        h("div", { class: "card mt-16" }, card("已保存的出勤记录", table([{ title: "日期", render: (r) => r.attend_date }, { title: "课程", key: "course_name" }, { title: "状态", render: (r) => b(r.status) }, { title: "备注", render: (r) => r.note || "—" }], records, { empty: "暂无已保存记录；教师上报后显示在这里" }), { tight: true })));
+      const rate = summary.total ? Math.round((summary.present + summary.late) / summary.total * 100) : null;
+      return h("div", {}, page("我的出勤", "每节课一条记录，明细永久保存在后台；导出为本人全部历史", [
+        h("button", { class: "btn btn-ghost", onclick: () => exportAttendanceAll(A) }, "导出全部历史"),
+      ]),
+        A.alert("页面只展示最近记录，完整历史不会删除；导出时会读取后台全部出勤明细。", "info"),
+        h("div", { class: "grid grid-4" },
+          stat("累计出勤率", rate === null ? "—" : `${rate}%`, "◔", `${summary.total} 条明细`),
+          stat("出勤 / 迟到早退", `${summary.present} / ${summary.late}`, "✓", "迟到早退计入出勤率"),
+          stat("缺勤", summary.absent, "×", "需重点核查", "danger"),
+          stat("准假", summary.excused, "◔", "请假通过后联动", "info")),
+        h("div", { class: "card mt-16" }, card(`最近出勤明细（${records.length} 条）`, table([
+          { title: "日期", render: (r) => r.attend_date },
+          { title: "课程", key: "course_name" },
+          { title: "节次", render: (r) => r.period || "全天" },
+          { title: "状态", render: (r) => b(r.status) },
+          { title: "备注", render: (r) => r.note || "—" },
+        ], records, { empty: "暂无已保存记录；教师上报后显示在这里" }), { tight: true })));
     }
 
-    const key = `${ui.class}|${ui.date}|${ui.course}`;
+    const key = `${ui.class}|${ui.date}|${ui.course}|${ui.period}`;
     let roster;
     if (A.demo) {
       roster = (st.roster || []).filter((r) => r.class_id === ui.class).map((r) => ({
@@ -1144,18 +1174,20 @@
       excused: roster.filter((x) => x.status === "excused").length,
     };
     const anomalies = summary.late + summary.early + summary.absent + summary.excused;
-    const pct = roster.length ? Math.round(summary.present / roster.length * 100) : 0;
-    const canUpload = A.isTeacher() || A.isAdmin() || (A.isStudent() && (st.grants || []).some((g) => g.student_id === A.profile.id && g.class_id === ui.class));
+    const attended = summary.present + summary.late + summary.early;
+    const pct = roster.length ? Math.round(attended / roster.length * 100) : 0;
+    const canUpload = A.isTeacher() || A.isAcademic() || (A.isStudent() && (st.grants || []).some((g) => g.student_id === A.profile.id && g.class_id === ui.class));
+    if (!A.demo) A.loadAttendanceSessions();
     return h("div", {},
-      page("出勤记录", "默认全班出勤；只上报特殊情况，保存后其余学生按“出勤”入库", [
+      page("出勤记录", "每节课保存为一条场次，学生明细永久留存；导出读取全部历史", [
         canUpload ? h("button", { class: "btn btn-ghost", onclick: () => grantModal(A) }, A.isAdmin() ? "上传白名单" : "查看授权") : null,
-        A.isStudent() ? null : h("button", { class: "btn btn-ghost", onclick: () => exportAttendance(A, roster) }, "导出"),
-        canUpload ? h("button", { class: "btn btn-primary", disabled: !roster.length || !ui.course.trim(), onclick: () => saveAttendance(A, roster) }, "保存本次记录") : null,
+        h("button", { class: "btn btn-ghost", onclick: () => exportAttendanceAll(A) }, "导出全部历史"),
+        canUpload ? h("button", { class: "btn btn-primary", disabled: !roster.length || !ui.course.trim(), onclick: () => saveAttendance(A, roster) }, "保存本节课") : null,
       ]),
-      A.alert("默认全部出勤。只需把迟到、早退、缺勤、准假的学生改一下；未修改的学生保存时自动按“出勤”记录。", "info"),
+      A.alert("一节课 = 班级 + 课程 + 日期 + 节次，对应一条考勤场次；每个学生的状态是一条明细，全部永久保存在后台。", "info"),
       h("div", { class: "grid grid-4" },
-        stat("应到", roster.length, "人", "默认全勤"),
-        stat("出勤", summary.present, "✓", `${pct}%`),
+        stat("应到", roster.length, "人", "本班学生"),
+        stat("出勤率", `${pct}%`, "✓", `${attended} 人计入出勤`),
         stat("异常上报", anomalies, "!", "迟到 / 早退 / 缺勤 / 准假", "warn"),
         stat("缺勤", summary.absent, "×", "重点核查", "danger")),
       h("div", { class: "card mt-16" },
@@ -1163,7 +1195,11 @@
           h("select", { class: "select", onchange: (e) => { ui.class = e.target.value; A.render(); } }, selectOptions(st.classes.map((c) => ({ value: c.id, label: c.name })), ui.class)),
           h("input", { class: "input", list: "att-course", value: ui.course, onchange: (e) => { ui.course = e.target.value; A.render(); }, placeholder: "课程名称（必填）" }),
           h("datalist", { id: "att-course" }, [...new Set(st.schedules.map((s) => s.course_name))].map((c) => h("option", { value: c }))),
+          h("input", { class: "input", list: "att-period", style: "width:110px", value: ui.period, onchange: (e) => { ui.period = e.target.value.trim() || "全天"; A.render(); }, placeholder: "节次" }),
+          h("datalist", { id: "att-period" }, ["1-2节", "3-4节", "5-6节", "7-8节", "晚自习", "全天"].map((p) => h("option", { value: p }))),
           h("input", { class: "input", type: "date", value: ui.date, onchange: (e) => { ui.date = e.target.value; A.render(); } }),
+          canUpload ? h("button", { class: "btn btn-sm btn-ghost", onclick: () => setAllAttendance(A, roster, "present") }, "全部出勤") : null,
+          canUpload ? h("button", { class: "btn btn-sm btn-ghost", onclick: () => setAllAttendance(A, roster, "absent") }, "全部缺勤") : null,
           h("span", { class: "spacer" }),
           canUpload ? h("span", { class: "badge ok" }, "可上报") : h("span", { class: "badge gray" }, "只读"),
         ]),
@@ -1171,17 +1207,40 @@
           { title: "学号", render: (r) => h("span", { class: "mono small" }, r.login_no) },
           { title: "姓名", render: (r) => h("b", {}, r.full_name) },
           { title: "班级", render: () => st.classes.find((c) => c.id === ui.class)?.name || "—" },
-          { title: "状态", render: (r) => h("select", { class: "select", style: "padding:4px 8px", disabled: !canUpload, onchange: (e) => { r.status = e.target.value; } },
+          { title: "状态", render: (r) => h("select", { class: "select", "data-att-status": "1", style: "padding:4px 8px", disabled: !canUpload, onchange: (e) => { r.status = e.target.value; } },
             selectOptions([{ value: "present", label: "出勤（默认）" }, { value: "late", label: "迟到" }, { value: "early_leave", label: "早退" }, { value: "absent", label: "缺勤" }, { value: "excused", label: "准假" }], r.status)) },
           { title: "异常备注", render: (r) => h("input", { class: "input", style: "padding:4px 8px", value: r.note || "", placeholder: "仅异常时填写", disabled: !canUpload, onchange: (e) => { r.note = e.target.value; } }) },
         ], roster, { empty: "该班暂无学生；请先在“用户与权限”创建学生账号" }),
-        h("div", { class: "table-foot" }, h("span", {}, `课程：${ui.course || "未选择"} · 日期：${ui.date}`), h("span", { class: "badge ok" }, `默认出勤 ${summary.present} 人`), h("span", { class: "badge warn" }, `异常 ${anomalies} 人`))),
+        h("div", { class: "table-foot" }, h("span", {}, `课程：${ui.course || "未选择"} · 节次：${ui.period} · 日期：${ui.date}`), h("span", { class: "badge ok" }, `出勤 ${summary.present} 人`), h("span", { class: "badge warn" }, `异常 ${anomalies} 人`))),
+      h("div", { class: "card mt-16" },
+        h("div", { class: "card-head" },
+          h("div", {}, h("h3", {}, "近期考勤记录"), h("span", { class: "sub" }, "每节课一条场次 · 最近 40 条 · 点击查看学生明细")),
+          A.demo ? null : h("button", { class: "btn btn-sm btn-ghost", onclick: () => { A.attSessionsLoaded = false; A.loadAttendanceSessions(true); toast("正在刷新近期记录"); } }, "刷新")),
+        table([
+          { title: "日期", render: (r) => h("span", { class: "mono small" }, r.attend_date) },
+          { title: "班级", render: (r) => r.class_name || st.classes.find((c) => c.id === r.class_id)?.name || "—" },
+          { title: "课程 / 节次", render: (r) => h("div", {}, h("b", {}, r.course_name), h("div", { class: "small muted" }, r.period || "全天")) },
+          { title: "应到", align: "right", render: (r) => num(r.total_count) },
+          { title: "出勤率", align: "right", render: (r) => {
+            const v = r.total_count ? Math.round(Number(r.attendance_rate || 0) * 100) : 0;
+            return h("span", { class: "badge " + (v >= 90 ? "ok" : v >= 70 ? "warn" : "danger") }, `${v}%`);
+          } },
+          { title: "缺勤", align: "right", render: (r) => h("span", { class: "strong", style: Number(r.absent_count) ? "color:#b91c1c" : "" }, num(r.absent_count)) },
+          { title: "准假", align: "right", render: (r) => num(r.excused_count) },
+          { title: "操作人", render: (r) => r.recorded_by_name || st.users.find((u) => u.id === r.recorded_by)?.full_name || "—" },
+          { title: "保存时间", render: (r) => fmtDateTime(r.updated_at || r.first_recorded_at) },
+          { title: "", render: (r) => h("button", { class: "btn btn-sm btn-ghost", onclick: () => viewAttendanceSession(A, r) }, "查看") },
+        ], A.demo ? [{
+          id: "demo-att", class_name: "2025级护理1班", course_name: "基础护理学", period: "1-2节",
+          attend_date: "2026-12-02", total_count: 42, attendance_rate: 0.93, absent_count: 2,
+          excused_count: 1, recorded_by_name: "王雅琴", updated_at: "2026-12-02T08:00:00Z",
+        }] : (A.attSessions || []), { empty: "暂无已保存场次；保存本节课后出现在这里" })),
       h("div", { class: "grid grid-2 mt-16" },
         card("上报规则", h("div", { class: "stack small" },
           h("div", { class: "flex-between" }, h("span", {}, "默认状态"), h("span", { class: "badge ok" }, "出勤")),
           h("div", { class: "flex-between" }, h("span", {}, "需要手动改"), h("span", { class: "tag" }, "迟到 / 早退 / 缺勤 / 准假")),
           h("div", { class: "flex-between" }, h("span", {}, "请假已通过"), h("span", { class: "tag" }, "自动准假")),
-          A.alert("同一班级 + 课程 + 日期再次保存会覆盖原记录；未改状态的学生仍按“出勤”。", "info"))),
+          A.alert("同一班级 + 课程 + 日期 + 节次再次保存会覆盖本节课明细；换节次会新增一条场次。", "info"))),
         card("上传权限", h("div", { class: "stack small" },
           h("div", { class: "flex-between" }, h("span", {}, "教师上报"), h("span", { class: "badge ok" }, "默认允许")),
           h("div", { class: "flex-between" }, h("span", {}, "学生白名单"), h("span", { class: "badge brand" }, `${(st.grants || []).length} 人`)),
@@ -1193,7 +1252,9 @@
     const ui = A.ui.att;
     if (!ui.class) return toast("请选择班级", "err");
     if (!ui.course.trim()) return toast("请填写课程名称", "err");
+    if (!ui.period.trim()) return toast("请填写节次", "err");
     if (!roster.length) return toast("该班暂无学生，请先创建学生账号", "err");
+    const period = ui.period.trim();
     const records = roster.map((r) => ({
       student_id: r.student_id || r.id,
       status: r.status === "early" ? "early_leave" : (r.status || "present"),
@@ -1202,12 +1263,76 @@
     A.attKey = null; A.attRecords = null;
     const done = A.action({
       fn: "attendance-save",
-      body: { class_id: ui.class, semester_id: "11111111-1111-1111-1111-111111111101", course_name: ui.course.trim(), date: ui.date, records },
+      body: { class_id: ui.class, semester_id: "11111111-1111-1111-1111-111111111101", course_name: ui.course.trim(), period, date: ui.date, records },
       demo: () => {},
-      action: "上报", module: "出勤", detail: `${ui.course} ${ui.date} 异常 ${records.filter((x) => x.status !== "present").length} 人 / 应到 ${records.length} 人`,
-      success: "已保存：未修改的学生默认出勤",
+      action: "上报", module: "出勤", detail: `${ui.course} ${ui.date} ${period} 异常 ${records.filter((x) => x.status !== "present").length} 人 / 应到 ${records.length} 人`,
+      success: "已保存本节课：场次和全部学生明细已留存",
     });
-    done.then((ok) => { if (ok && !A.demo) { A.attKey = null; A.attRecords = null; A.loadAttendance(ui); } });
+    done.then((ok) => {
+      if (ok && !A.demo) {
+        A.attKey = null; A.attRecords = null;
+        A.attSessionsLoaded = false;
+        A.loadAttendance(ui);
+        A.loadAttendanceSessions(true);
+      }
+    });
+  }
+
+  function setAllAttendance(A, roster, status) {
+    if (!roster.length) return toast("该班暂无学生", "err");
+    roster.forEach((r) => { r.status = status; });
+    document.querySelectorAll("[data-att-status]").forEach((el) => { el.value = status; });
+    toast(status === "present" ? "已把本页全部学生设为出勤，记得保存" : "已把本页全部学生设为缺勤，记得保存", status === "present" ? "ok" : "warn");
+  }
+
+  function viewAttendanceSession(A, row) {
+    const title = `${row.attend_date} · ${row.course_name} · ${row.period || "全天"}`;
+    const body = h("div", { id: "att-session-body" }, h("div", { class: "empty" }, h("div", { class: "e-ico" }, "◌"), h("b", {}, "正在读取学生明细")));
+    A.modal({
+      title,
+      width: "760px",
+      body,
+      footer: [
+        h("button", { class: "btn btn-primary", onclick: () => {
+          A.ui.att = { class: row.class_id, course: row.course_name, date: row.attend_date, period: row.period || "全天" };
+          A.attKey = null; A.attRecords = null;
+          A.closeModal(); A.render();
+        } }, "载入到编辑"),
+        h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "关闭"),
+      ],
+    });
+    if (A.demo) {
+      document.getElementById("att-session-body")?.replaceChildren(table([
+        { title: "学号", key: "login_no" }, { title: "姓名", key: "student_name" }, { title: "状态", render: (r) => b(r.status) }, { title: "备注", key: "note" },
+      ], [{ login_no: "S2025001", student_name: "张三", status: "present", note: "—" }, { login_no: "S2025003", student_name: "王五", status: "absent", note: "病假未提交" }]));
+      return;
+    }
+    A.client.from("v_attendance_detail")
+      .select("*")
+      .eq("session_id", row.id)
+      .order("login_no", { ascending: true })
+      .then(({ data, error }) => {
+        const el = document.getElementById("att-session-body");
+        if (!el) return;
+        if (error) {
+          el.replaceChildren(A.alert(`读取明细失败：${A.humanError(error)}`, "danger"));
+          return;
+        }
+        const rows = data || [];
+        el.replaceChildren(
+          h("div", { class: "grid grid-4", style: "margin-bottom:12px" },
+            stat("应到", row.total_count, "人"),
+            stat("出勤率", `${Math.round(Number(row.attendance_rate || 0) * 100)}%`, "✓"),
+            stat("缺勤", row.absent_count, "×", "", "danger"),
+            stat("准假", row.excused_count, "◔", "", "info")),
+          table([
+            { title: "学号", render: (r) => h("span", { class: "mono small" }, r.login_no) },
+            { title: "姓名", render: (r) => h("b", {}, r.student_name) },
+            { title: "状态", render: (r) => b(r.status) },
+            { title: "备注", render: (r) => r.note || "—" },
+            { title: "录入时间", render: (r) => fmtDateTime(r.created_at) },
+          ], rows, { empty: "该场次暂无学生明细" }));
+      });
   }
 
   function grantModal(A) {
@@ -1232,11 +1357,43 @@
     });
   }
 
-  function exportAttendance(A, roster) {
-    const ui = A.ui.att;
-    downloadCsv(`出勤_${ui.date}.csv`, ["学号", "姓名", "班级", "课程", "日期", "状态"], roster.map((r) => [r.login_no, r.full_name, A.store.classes.find((c) => c.id === ui.class)?.name || "", ui.course, ui.date, r.status]));
-    A.demoLog("导出", "出勤", `${roster.length} 行`);
-    toast("已导出出勤记录", "ok");
+  async function exportAttendanceAll(A) {
+    if (A.demo) {
+      const ui = A.ui.att || {};
+      const roster = A.store.roster || [];
+      downloadCsv(`出勤_全部历史_${(ui.date || "").replace(/-/g, "")}.csv`,
+        ["学号", "姓名", "班级", "课程", "节次", "日期", "状态"],
+        roster.map((r) => [r.login_no, r.full_name, A.store.classes.find((c) => c.id === r.class_id)?.name || "", ui.course || "演示课程", ui.period || "1-2节", ui.date || "", "present"]));
+      A.demoLog("导出", "出勤", `全部历史 ${roster.length} 行`);
+      toast("已导出出勤全部历史", "ok");
+      return;
+    }
+    try {
+      toast("正在从后台生成全部历史记录，请稍候…");
+      const res = await A.invoke("export-job", { module: "attendance", format: "csv", filters: { all_history: true } });
+      const data = res?.data || {};
+      if (!data.download_url) throw new Error("导出失败：未返回下载地址");
+      try {
+        const resp = await fetch(data.download_url);
+        if (!resp.ok) throw new Error(`下载失败：HTTP ${resp.status}`);
+        const blob = await resp.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = data.file_name || "出勤_全部历史.csv";
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 2000);
+      } catch (downloadError) {
+        console.warn("[attendance-export] blob download failed", downloadError);
+        window.open(data.download_url, "_blank");
+      }
+      toast(`已导出全部历史：${num(data.row_count)} 条（${data.file_name || "CSV"}）`, "ok");
+      await A.hydrate();
+      A.render();
+    } catch (e) {
+      console.error("[attendance-export]", e);
+      toast(A.humanError(e), "err");
+    }
   }
 
   /* ---------------- 请假 ---------------- */
@@ -1755,39 +1912,68 @@
     const scopeRows = A.isAdmin() ? st.exports : st.exports.filter((x) => x.actor_name === A.profile.full_name);
     const byModule = {};
     scopeRows.forEach((x) => { byModule[x.module] = (byModule[x.module] || 0) + Number(x.row_count || 0); });
-    const totalRows = scopeRows.reduce((s, x) => s + Number(x.row_count || 0), 0);
-    const mods = Object.entries(byModule).sort((a, b) => b[1] - a[1]);
+
+    // 生产环境读取 v_export_module_distribution（全量聚合）；演示模式退回本地导出记录。
+    let dist = (st.moduleDistribution || []).map((x) => ({
+      module: x.module, count: Number(x.export_count || 0), rows: Number(x.total_rows || 0),
+    }));
+    if (!dist.length) {
+      dist = Object.entries(byModule).map(([module, rows]) => {
+        const count = scopeRows.filter((x) => x.module === module).length;
+        return { module, count, rows };
+      });
+    }
+    const mods = dist.map((x) => [x.module, x.rows]).sort((a, b) => b[1] - a[1]);
+    const totalRows = dist.reduce((s, x) => s + x.rows, 0);
+    const totalExports = dist.reduce((s, x) => s + x.count, 0);
     const max = Math.max(1, ...mods.map((m) => m[1]));
     const logs = A.isAdmin() ? st.logs : st.logs.filter((x) => x.actor_name === A.profile.full_name);
-    const exportRows = [
-      ["资产", 8, 1240], ["出勤", 12, 3860], ["课表", 4, 1544], ["任务", 3, 86], ["报修", 2, 64],
-    ];
+
     const donut = function () {
-      const total = exportRows.reduce((s, x) => s + x[1], 0);
+      const total = mods.reduce((s, x) => s + x[1], 0);
+      if (!total) return A.empty("暂无导出记录");
       let acc = 0;
-      const colors = ["#0d9488", "#2dd4bf", "#f59e0b", "#60a5fa", "#94a3b8"];
-      const segs = exportRows.map((x, i) => {
+      const colors = ["#0d9488", "#2dd4bf", "#f59e0b", "#60a5fa", "#94a3b8", "#c084fc"];
+      const segs = mods.slice(0, 6).map((x, i) => {
         const start = acc / total * 360; acc += x[1];
-        const end = acc / total * 360;
-        return `${colors[i]} ${start}deg ${end}deg`;
+        return `${colors[i]} ${start}deg ${acc / total * 360}deg`;
       }).join(", ");
       return h("div", { class: "donut" },
         h("div", { style: `width:128px;height:128px;border-radius:50%;background:conic-gradient(${segs})` }),
-        h("div", { class: "legend" }, exportRows.map((x, i) => h("span", {}, h("i", { style: `background:${colors[i]}` }), `${x[0]} · ${x[1]} 次`))));
+        h("div", { class: "legend" }, mods.slice(0, 6).map((x, i) => h("span", {}, h("i", { style: `background:${colors[i]}` }), `${x[0]} · ${num(x[1])} 条`))));
     };
+
+    // 周统计：生产取视图，按周 + 模块合并多个操作人；演示取 mock。
+    let exportWeekly = st.exportWeekly || [];
+    if (!exportWeekly.length && st.statsWeekly?.length) exportWeekly = st.statsWeekly.map((x) => ({ ...x, actor_id: null }));
+    exportWeekly = exportWeekly.filter((x) => A.isAdmin() || x.actor_id === A.profile.id || !x.actor_id);
+    const weekly = {};
+    exportWeekly.forEach((x) => {
+      const key = `${x.week_start}|${x.module}`;
+      weekly[key] = weekly[key] || { week_start: x.week_start, module: x.module, export_count: 0, total_rows: 0 };
+      weekly[key].export_count += Number(x.export_count || 0);
+      weekly[key].total_rows += Number(x.total_rows || 0);
+    });
+    const ops = {};
+    (st.operationWeekly || []).filter((x) => A.isAdmin() || x.actor_id === A.profile.id).forEach((x) => {
+      const key = `${x.week_start}|${x.module}`;
+      ops[key] = (ops[key] || 0) + Number(x.action_count || 0);
+    });
+    const weeklyRows = Object.values(weekly).sort((a, b) => b.week_start.localeCompare(a.week_start) || a.module.localeCompare(b.module));
+
     return h("div", {},
       page("信息统计", "周起始周一 · Asia/Shanghai；导出统计以 export_log 为唯一事实源", [
         h("button", { class: "btn btn-ghost", onclick: () => exportStats(A) }, "导出统计报表"),
       ]),
       A.alert(A.isAdmin() ? "数据范围：全校。可查看所有用户的导出与业务操作。" : "数据范围：本人。仅统计当前账号产生的导出与操作。", "info"),
       h("div", { class: "grid grid-4 mt-16" },
-        stat("导出次数", scopeRows.length, "⇩", "本周累计"),
-        stat("导出条数", num(totalRows), "Σ", "按筛选条件"),
-        stat("业务操作", logs.length, "✓", "导入 / 审批 / 上传等"),
-        stat("覆盖模块", mods.length, "▦", mods.map((m) => m[0]).join(" / ") || "—")),
+        stat("导出次数", num(totalExports), "⇩", "全量导出日志"),
+        stat("导出条数", num(totalRows), "Σ", "历史累计"),
+        stat("近期业务操作", logs.length, "✓", "最近 50 条日志"),
+        stat("覆盖模块", dist.length, "▦", mods.map((m) => m[0]).join(" / ") || "—")),
       h("div", { class: "grid grid-2 mt-16" },
         card("导出模块分布", h("div", { class: "bars" }, mods.map(([m, v]) => h("div", { class: "bar-row" }, h("span", {}, m), h("div", { class: "bar-track" }, h("div", { class: "bar-fill", style: `width:${Math.round(v / max * 100)}%` })), h("span", { class: "num" }, num(v)))), mods.length ? null : A.empty("暂无导出")), { sub: "按导出条数汇总" }),
-        card("导出模块占比", donut(), { sub: "演示数据 · 生产按 export_log 聚合" })),
+        card("导出模块占比", donut(), { sub: "全量 export_log 聚合" })),
       h("div", { class: "card mt-16" },
         h("div", { class: "card-head" }, h("h3", {}, "按周聚合（周一为起始）"), h("span", { class: "sub" }, "Asia/Shanghai")),
         table([
@@ -1795,8 +1981,8 @@
           { title: "模块", key: "module" },
           { title: "导出次数", align: "right", render: (x) => num(x.export_count) },
           { title: "导出条数", align: "right", render: (x) => num(x.total_rows) },
-          { title: "业务操作", align: "right", render: () => num(3 + Math.round(Math.random() * 4)) },
-        ], (st.statsWeekly || []).filter((x) => A.isAdmin() || true), { empty: "暂无周统计" })),
+          { title: "业务操作", align: "right", render: (x) => num(ops[`${x.week_start}|${x.module}`] || 0) },
+        ], weeklyRows, { empty: "暂无周统计" })),
       h("div", { class: "card mt-16" },
         h("div", { class: "card-head" }, h("h3", {}, "明细：导出记录"), h("span", { class: "sub" }, "操作人 / 时间 / 模块 / 条数 / 文件名")),
         table([

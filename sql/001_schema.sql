@@ -513,12 +513,37 @@ create table if not exists public.schedule_overrides (
 -- 8. 教学：出勤、请假、上传授权
 -- -----------------------------------------------------------------------------
 
+create table if not exists public.attendance_sessions (
+  id          uuid primary key default gen_random_uuid(),
+  semester_id uuid not null references public.semesters (id) on delete cascade,
+  class_id    uuid not null references public.classes (id) on delete cascade,
+  course_name text not null,
+  attend_date date not null,
+  period      text not null default '全天',
+  start_time  time,
+  end_time    time,
+  source      text not null default 'teacher' check (source in ('teacher', 'granted_student')),
+  recorded_by uuid references public.profiles (id),
+  note        text,
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now(),
+  check (length(trim(period)) between 1 and 20),
+  check (end_time is null or start_time is null or end_time > start_time)
+);
+
+create unique index if not exists ux_attendance_sessions_key
+  on public.attendance_sessions (class_id, course_name, attend_date, period);
+create index if not exists ix_attendance_sessions_date on public.attendance_sessions (attend_date desc);
+create index if not exists ix_attendance_sessions_class on public.attendance_sessions (class_id, attend_date desc);
+
 create table if not exists public.attendance_records (
   id          uuid primary key default gen_random_uuid(),
   semester_id uuid not null references public.semesters (id) on delete cascade,
   class_id    uuid not null references public.classes (id) on delete cascade,
   course_name text not null,
   attend_date date not null,
+  period      text not null default '全天',
+  session_id  uuid references public.attendance_sessions (id) on delete cascade,
   student_id  uuid not null references public.profiles (id) on delete cascade,
   status      text not null check (status in ('present', 'late', 'early_leave', 'absent', 'excused')),
   source      text not null default 'teacher' check (source in ('teacher', 'granted_student')),
@@ -526,11 +551,12 @@ create table if not exists public.attendance_records (
   note        text,
   created_at  timestamptz not null default now(),
   updated_at  timestamptz not null default now(),
-  unique (class_id, course_name, attend_date, student_id)
+  unique (class_id, course_name, attend_date, period, student_id)
 );
 
 create index if not exists ix_attendance_student_date on public.attendance_records (student_id, attend_date);
 create index if not exists ix_attendance_class_date on public.attendance_records (class_id, attend_date);
+create index if not exists ix_attendance_session on public.attendance_records (session_id);
 
 create table if not exists public.leave_requests (
   id            uuid primary key default gen_random_uuid(),

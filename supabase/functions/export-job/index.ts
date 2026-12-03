@@ -19,11 +19,61 @@ function str(v: unknown): string | undefined {
 }
 
 async function teacherClassIds(db: SupabaseClient, uid: string): Promise<string[]> {
-  const [{ data: a }, { data: b }] = await Promise.all([
+  const [{ data: a }, { data: b }, { data: c }] = await Promise.all([
     db.from("teacher_classes").select("class_id").eq("teacher_id", uid),
     db.from("schedules").select("class_id").eq("teacher_id", uid),
+    db.from("classes").select("id").eq("counselor_id", uid).is("deleted_at", null),
   ]);
-  return [...new Set([...(a ?? []), ...(b ?? [])].map((r) => r.class_id as string))];
+  return [...new Set([...(a ?? []), ...(b ?? []), ...(c ?? [])].map((r) => r.class_id ?? r.id as string))];
+}
+
+// 出勤导出必须返回“全部历史”，按 1000 条分页直到取完；返回姓名、班级、节次等可读字段。
+async function loadAttendanceRows(
+  db: SupabaseClient,
+  profile: Profile,
+  filters: Filters,
+): Promise<Row[]> {
+  const isAcademic = profile.role === "admin" || profile.role === "academic";
+  let scopedClasses: string[] | null = null;
+  if (!isAcademic) {
+    if (profile.role === "teacher" || profile.role === "counselor") {
+      scopedClasses = await teacherClassIds(db, profile.id);
+      if (scopedClasses.length === 0) return [];
+    } else if (profile.role !== "student") {
+      throw new HttpError(403, "FORBIDDEN", "当前角色无权导出出勤");
+    }
+  }
+
+  const pageSize = 1000;
+  let offset = 0;
+  const rows: Row[] = [];
+  while (true) {
+    let query = db.from("v_attendance_detail")
+      .select("*")
+      .order("attend_date", { ascending: true })
+      .order("class_name", { ascending: true })
+      .order("course_name", { ascending: true })
+      .order("period", { ascending: true })
+      .order("login_no", { ascending: true })
+      .range(offset, offset + pageSize - 1);
+
+    if (profile.role === "student") query = query.eq("student_id", profile.id);
+    if (scopedClasses) query = query.in("class_id", scopedClasses);
+    if (str(filters.class_id)) query = query.eq("class_id", filters.class_id);
+    if (str(filters.course_name)) query = query.eq("course_name", filters.course_name);
+    if (str(filters.period)) query = query.eq("period", filters.period);
+    if (str(filters.status)) query = query.eq("status", filters.status);
+    if (str(filters.date_from)) query = query.gte("attend_date", filters.date_from);
+    if (str(filters.date_to)) query = query.lte("attend_date", filters.date_to);
+
+    const { data, error } = await query;
+    if (error) throw new HttpError(500, "INTERNAL", `查询出勤失败：${error.message}`);
+    const batch = (data ?? []) as Row[];
+    rows.push(...batch);
+    if (batch.length < pageSize) break;
+    offset += pageSize;
+  }
+  return rows;
 }
 
 async function loadRows(
@@ -52,25 +102,8 @@ async function loadRows(
         : db.from("v_room_summary").select("*");
       break;
     }
-    case "attendance": {
-      query = db.from("attendance_records")
-        .select("attend_date,class_id,student_id,course_name,status,source,recorded_by,note");
-      if (!isAdmin && !isAcademic) {
-        if (profile.role === "teacher") {
-          const ids = await teacherClassIds(db, profile.id);
-          if (ids.length === 0) return [];
-          query = query.in("class_id", ids);
-        } else {
-          query = query.eq("student_id", profile.id);
-        }
-      }
-      if (str(filters.class_id)) query = query.eq("class_id", filters.class_id);
-      if (str(filters.course_name)) query = query.eq("course_name", filters.course_name);
-      if (str(filters.status)) query = query.eq("status", filters.status);
-      if (str(filters.date_from)) query = query.gte("attend_date", filters.date_from);
-      if (str(filters.date_to)) query = query.lte("attend_date", filters.date_to);
-      break;
-    }
+    case "attendance":
+      return await loadAttendanceRows(db, profile, filters);
     case "tasks": {
       query = db.from("v_task_effective").select("*");
       if (!isAdmin && !isAcademic) query = query.eq("assignee_id", profile.id);

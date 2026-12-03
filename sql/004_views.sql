@@ -132,6 +132,51 @@ group by semester_id, class_id, course_name;
 alter view public.v_attendance_class_stats set (security_invoker = true);
 grant select on public.v_attendance_class_stats to authenticated;
 
+-- 每节课一条考勤场次：用于网页“近期考勤记录”
+create or replace view public.v_attendance_sessions as
+select
+  s.id, s.semester_id, s.class_id, c.name as class_name,
+  s.course_name, s.attend_date, s.period, s.start_time, s.end_time,
+  s.source, s.recorded_by, p.full_name as recorded_by_name, s.note,
+  count(r.id)::int as total_count,
+  count(r.id) filter (where r.status = 'present')::int as present_count,
+  count(r.id) filter (where r.status = 'late')::int as late_count,
+  count(r.id) filter (where r.status = 'early_leave')::int as early_leave_count,
+  count(r.id) filter (where r.status = 'absent')::int as absent_count,
+  count(r.id) filter (where r.status = 'excused')::int as excused_count,
+  round(
+    (count(r.id) filter (where r.status in ('present','late','early_leave')))::numeric
+    / nullif(count(r.id), 0), 4
+  ) as attendance_rate,
+  min(r.created_at) as first_recorded_at,
+  max(r.updated_at) as updated_at
+from public.attendance_sessions s
+join public.classes c on c.id = s.class_id
+left join public.profiles p on p.id = s.recorded_by
+left join public.attendance_records r on r.session_id = s.id
+group by s.id, s.semester_id, s.class_id, c.name, s.course_name, s.attend_date,
+         s.period, s.start_time, s.end_time, s.source, s.recorded_by, p.full_name, s.note;
+
+alter view public.v_attendance_sessions set (security_invoker = true);
+grant select on public.v_attendance_sessions to authenticated;
+
+-- 出勤明细 + 姓名/班级/节次：用于场次详情与全历史导出
+create or replace view public.v_attendance_detail as
+select
+  r.id, r.semester_id, r.class_id, c.name as class_name,
+  r.course_name, r.attend_date, coalesce(s.period, r.period, '全天') as period,
+  r.session_id, r.student_id, st.login_no, st.full_name as student_name,
+  r.status, r.source, r.recorded_by, rp.full_name as recorded_by_name,
+  r.note, r.created_at, r.updated_at
+from public.attendance_records r
+join public.classes c on c.id = r.class_id
+join public.profiles st on st.id = r.student_id
+left join public.attendance_sessions s on s.id = r.session_id
+left join public.profiles rp on rp.id = r.recorded_by;
+
+alter view public.v_attendance_detail set (security_invoker = true);
+grant select on public.v_attendance_detail to authenticated;
+
 -- 报修 SLA 视图
 create or replace view public.v_repair_sla as
 select

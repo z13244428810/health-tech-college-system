@@ -20,6 +20,7 @@ Deno.serve((req) =>
       semester_id?: string;
       course_name?: string;
       date?: string;
+      period?: string;
       records?: RecordRow[];
     }>(req);
     assertActor(body.actor_uid, profile);
@@ -28,6 +29,8 @@ Deno.serve((req) =>
     assert(body.semester_id, "缺少 semester_id");
     const courseName = String(body.course_name ?? "").trim();
     assert(courseName.length >= 1 && courseName.length <= 80, "课程名称必填，且不超过 80 字");
+    const period = String(body.period ?? "全天").trim() || "全天";
+    assert(period.length >= 1 && period.length <= 20, "节次必填，且不超过 20 字");
     assert(/^\d{4}-\d{2}-\d{2}$/.test(body.date ?? ""), "日期格式应为 YYYY-MM-DD");
 
     const records = body.records ?? [];
@@ -44,6 +47,7 @@ Deno.serve((req) =>
       p_semester: body.semester_id,
       p_course: courseName,
       p_date: body.date,
+      p_period: period,
       p_records: records,
       p_service: true, // 服务端已校验 JWT 与 actor_uid，函数放行 service 调用
     });

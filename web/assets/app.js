@@ -68,7 +68,7 @@
     repairs: ["报修工单", "SLA 时限与处理进度"],
     schedule: ["课表", "按学期隔离 · 冲突特批"],
     changes: ["调窜课", "两级审批 · 提交即冻结"],
-    attendance: ["出勤记录", "按天记录 · 请假联动"],
+    attendance: ["出勤记录", "每节课一条场次 · 全部留存"],
     leave: ["请假审批", "通过后自动记为准假"],
     tasks: ["工作任务", "时间节点与完成状态"],
     users: ["用户与权限", "角色与批量导入"],
@@ -305,6 +305,8 @@
         this.setSession(profile);
         this.myAttLoaded = false;
         this.myAttendance = [];
+        this.myAttendanceStats = null;
+        this.attSessionsLoaded = false;
         await this.hydrate();
       } catch (e) {
         const raw = String((e && (e.message || e.error_description)) || e || "");
@@ -348,8 +350,11 @@
       localStorage.removeItem("hcs_demo_uid");
       this.attKey = null;
       this.attRecords = null;
+      this.attSessions = [];
+      this.attSessionsLoaded = false;
       this.myAttLoaded = false;
       this.myAttendance = [];
+      this.myAttendanceStats = null;
       this.profile = null;
       this.showAuth(false);
       location.hash = "";
@@ -636,10 +641,11 @@
       this.myAttLoaded = true;
       try {
         const { data, error } = await this.client.from("attendance_records")
-          .select("attend_date,course_name,status,note")
+          .select("attend_date,course_name,period,status,note")
           .eq("student_id", this.profile.id)
           .order("attend_date", { ascending: false })
-          .limit(60);
+          .order("created_at", { ascending: false })
+          .limit(200);
         if (error) throw error;
         this.myAttendance = data || [];
         if (this.route === "attendance") this.render();
@@ -651,7 +657,8 @@
 
     async loadAttendance(ui) {
       if (this.demo || !this.client || !ui.class || !ui.course.trim()) return;
-      const key = `${ui.class}|${ui.date}|${ui.course.trim()}`;
+      const period = ui.period || "全天";
+      const key = `${ui.class}|${ui.date}|${ui.course.trim()}|${period}`;
       if (this.attKey === key) return;
       this.attKey = key;
       this.attRecords = null;
@@ -661,7 +668,8 @@
           .eq("class_id", ui.class)
           .eq("attend_date", ui.date)
           .eq("course_name", ui.course.trim())
-          .limit(200);
+          .eq("period", period)
+          .limit(300);
         if (error) throw error;
         if (this.attKey !== key) return;
         this.attRecords = data || [];
@@ -669,6 +677,48 @@
       } catch (e) {
         console.warn("[attendance]", e.message);
         if (this.attKey === key) this.attRecords = [];
+      }
+    },
+
+    async loadAttendanceSessions(force = false) {
+      if (this.demo || !this.client) return;
+      if (this.attSessionsLoaded && !force) return;
+      this.attSessionsLoaded = true;
+      try {
+        const { data, error } = await this.client.from("v_attendance_sessions")
+          .select("*")
+          .order("attend_date", { ascending: false })
+          .order("updated_at", { ascending: false })
+          .limit(40);
+        if (error) throw error;
+        this.attSessions = data || [];
+        if (this.route === "attendance") this.render();
+      } catch (e) {
+        console.warn("[attendance-sessions]", e.message);
+        this.attSessions = [];
+      }
+    },
+
+    async loadMyAttendanceStats() {
+      if (this.demo || !this.client || !this.profile || this.profile.role !== "student") return;
+      try {
+        const { data, error } = await this.client.from("v_attendance_stats")
+          .select("*")
+          .eq("student_id", this.profile.id);
+        if (error) throw error;
+        const rows = data || [];
+        this.myAttendanceStats = rows.reduce((a, r) => {
+          a.total += Number(r.total_sessions || 0);
+          a.present += Number(r.present_count || 0);
+          a.late += Number(r.late_count || 0);
+          a.early += Number(r.early_leave_count || 0);
+          a.excused += Number(r.excused_count || 0);
+          a.absent += Number(r.absent_count || 0);
+          return a;
+        }, { total: 0, present: 0, late: 0, early: 0, excused: 0, absent: 0 });
+      } catch (e) {
+        console.warn("[my-attendance-stats]", e.message);
+        this.myAttendanceStats = null;
       }
     },
 
@@ -687,7 +737,7 @@
           return null;
         }
       };
-      const [profiles, classes, rooms, assets, loans, repairs, schedules, changes, tasks, leaves, grants, notifications, operationLogs, exportLogs] = await Promise.all([
+      const [profiles, classes, rooms, assets, loans, repairs, schedules, changes, tasks, leaves, grants, notifications, operationLogs, exportLogs, exportWeekly, operationWeekly, moduleDistribution] = await Promise.all([
         q("profiles", "id, login_no, full_name, role, class_id, phone, email, is_active, must_change_password"),
         q("classes", "id, name, grade, major, head_teacher_id, counselor_id", (r) => r.is("deleted_at", null).eq("is_active", true)),
         q("v_room_summary"),
@@ -702,6 +752,9 @@
         q("notifications", "*", (r) => r.order("created_at", { ascending: false }).limit(30)),
         q("operation_log", "*", (r) => r.order("created_at", { ascending: false }).limit(50)),
         q("export_log", "*", (r) => r.order("created_at", { ascending: false }).limit(50)),
+        q("v_export_stats_weekly", "*", (r) => r.order("week_start", { ascending: false }).limit(200)),
+        q("v_operation_stats_weekly", "*", (r) => r.order("week_start", { ascending: false }).limit(500)),
+        q("v_export_module_distribution", "*"),
       ]);
       const apply = (key, data, mapper) => {
         // 真实模式必须用服务端结果覆盖本地 mock，即使结果为空
@@ -723,6 +776,9 @@
       apply("notifications", notifications, (n) => ({ ...n, ref: n.ref_id ? `#/notifications` : "#/notifications" }));
       apply("logs", operationLogs, (l) => ({ ...l, actor_name: l.actor_name || "—", detail: l.detail || l.action }));
       apply("exports", exportLogs);
+      apply("exportWeekly", exportWeekly);
+      apply("operationWeekly", operationWeekly);
+      apply("moduleDistribution", moduleDistribution);
       try {
         const { data: cfg } = await this.client.from("site_config").select("*").maybeSingle();
         if (cfg) {
@@ -732,6 +788,7 @@
       } catch (e) {
         console.warn("[hydrate] site_config", e.message);
       }
+      if (this.profile?.role === "student") await this.loadMyAttendanceStats();
     },
 
     async invoke(name, body) {

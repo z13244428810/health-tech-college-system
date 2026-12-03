@@ -416,6 +416,20 @@ using (
 -- 出勤、请假、上传授权
 -- -----------------------------------------------------------------------------
 
+alter table public.attendance_sessions enable row level security;
+
+drop policy if exists attendance_sessions_select on public.attendance_sessions;
+create policy attendance_sessions_select on public.attendance_sessions
+for select to authenticated
+using (
+  public.is_active_user()
+  and (
+    public.is_academic()
+    or class_id in (select public.my_class_ids())
+  )
+);
+-- 无写策略：场次由 fn_attendance_upsert 在服务端创建/更新
+
 alter table public.attendance_records enable row level security;
 
 drop policy if exists attendance_select on public.attendance_records;

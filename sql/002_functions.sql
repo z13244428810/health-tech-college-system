@@ -1095,7 +1095,7 @@ $$;
 
 create or replace function public.fn_attendance_upsert(
   p_actor uuid, p_class uuid, p_semester uuid, p_course text, p_date date, p_records jsonb,
-  p_service boolean default false
+  p_period text default '全天', p_service boolean default false
 ) returns jsonb
 language plpgsql
 security definer
@@ -1103,6 +1103,7 @@ set search_path = public, pg_temp
 as $$
 declare
   v_role public.app_role; v_item jsonb; v_source text := 'teacher'; v_count int := 0; v_status text;
+  v_period text; v_session uuid;
 begin
   if auth.uid() is null then
     if not p_service then
@@ -1114,6 +1115,8 @@ begin
   v_role := public.fn_assert_actor(p_actor, array['admin','academic','teacher','student']);
 
   if coalesce(trim(p_course), '') = '' then raise exception '课程名称不能为空'; end if;
+  v_period := coalesce(nullif(trim(p_period), ''), '全天');
+  if length(v_period) > 20 then raise exception '节次不能超过 20 字'; end if;
   if jsonb_array_length(p_records) = 0 then raise exception '出勤记录不能为空'; end if;
   if not exists (select 1 from public.classes where id = p_class and deleted_at is null) then raise exception '班级不存在'; end if;
 
@@ -1140,21 +1143,34 @@ begin
     end if;
   end loop;
 
+  insert into public.attendance_sessions
+    (semester_id, class_id, course_name, attend_date, period, source, recorded_by, updated_at)
+  values (p_semester, p_class, trim(p_course), p_date, v_period, v_source, p_actor, now())
+  on conflict (class_id, course_name, attend_date, period) do update
+    set semester_id = excluded.semester_id,
+        source = excluded.source,
+        recorded_by = excluded.recorded_by,
+        updated_at = now()
+  returning id into v_session;
+
   for v_item in select value from jsonb_array_elements(p_records)
   loop
     insert into public.attendance_records
-      (semester_id, class_id, course_name, attend_date, student_id, status, source, recorded_by, note)
-    values (p_semester, p_class, trim(p_course), p_date, (v_item ->> 'student_id')::uuid,
-            v_item ->> 'status', v_source, p_actor, nullif(v_item ->> 'note', ''))
-    on conflict (class_id, course_name, attend_date, student_id) do update
-      set status = excluded.status, source = excluded.source,
+      (semester_id, class_id, course_name, attend_date, period, session_id, student_id,
+       status, source, recorded_by, note)
+    values (p_semester, p_class, trim(p_course), p_date, v_period, v_session,
+            (v_item ->> 'student_id')::uuid, v_item ->> 'status', v_source, p_actor,
+            nullif(v_item ->> 'note', ''))
+    on conflict (class_id, course_name, attend_date, period, student_id) do update
+      set session_id = excluded.session_id, status = excluded.status, source = excluded.source,
           recorded_by = excluded.recorded_by, note = excluded.note, updated_at = now();
     v_count := v_count + 1;
   end loop;
 
-  perform public.fn_write_log(p_actor, 'upload', 'attendance', 'attendance_record', p_class::text,
-    jsonb_build_object('course', p_course, 'date', p_date, 'count', v_count, 'source', v_source));
-  return jsonb_build_object('ok', true, 'count', v_count);
+  perform public.fn_write_log(p_actor, 'upload', 'attendance', 'attendance_session', v_session::text,
+    jsonb_build_object('course', p_course, 'date', p_date, 'period', v_period,
+                       'count', v_count, 'source', v_source));
+  return jsonb_build_object('ok', true, 'count', v_count, 'session_id', v_session);
 end;
 $$;
 
@@ -1471,7 +1487,7 @@ grant execute on function public.fn_archive_logs(int) to service_role;
 -- 自助操作：允许登录用户调用，函数内部校验 auth.uid() = p_actor
 grant execute on function public.fn_loan_submit(uuid, uuid, timestamptz, timestamptz, text, jsonb) to authenticated;
 grant execute on function public.fn_loan_return(uuid, uuid) to authenticated;
-grant execute on function public.fn_attendance_upsert(uuid, uuid, uuid, text, date, jsonb, boolean) to authenticated;
+grant execute on function public.fn_attendance_upsert(uuid, uuid, uuid, text, date, jsonb, text, boolean) to authenticated;
 
 -- RLS 辅助函数
 grant execute on function public.current_role() to authenticated, anon;
