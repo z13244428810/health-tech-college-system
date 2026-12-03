@@ -90,6 +90,7 @@ create table if not exists public.semesters (
   start_date date not null,
   end_date   date not null,
   is_current boolean not null default false,
+  current_week smallint check (current_week is null or (current_week >= 1 and current_week <= 20)),
   created_at timestamptz not null default now(),
   check (end_date > start_date)
 );

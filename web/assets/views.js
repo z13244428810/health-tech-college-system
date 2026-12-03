@@ -83,13 +83,14 @@
   function num(v) { return A.num(v); }
   function semesterWeekNo(A, date = new Date()) {
     const sem = A.currentSemester || {};
+    if (sem.current_week) return Math.min(20, Math.max(1, Number(sem.current_week)));
     const start = sem.start_date ? new Date(`${sem.start_date}T00:00:00`) : new Date("2026-09-01T00:00:00");
     const d = new Date(date); d.setHours(0, 0, 0, 0);
     const diff = Math.floor((d - start) / 86400000 / 7) + 1;
-    return Math.max(1, diff);
+    return Math.min(20, Math.max(1, diff));
   }
   function scheduleWeekText(s) {
-    const ws = Number(s.weeks_start || 1), we = Number(s.weeks_end || 18);
+    const ws = Number(s.weeks_start || 1), we = Math.min(20, Number(s.weeks_end || 20));
     return ws === we ? `第${ws}周` : `第${ws}-${we}周`;
   }
   function weekDateRange(A, week) {
@@ -102,7 +103,7 @@
   }
   function scheduleInWeek(s, week) {
     if (!week) return true;
-    const ws = Number(s.weeks_start || 1), we = Number(s.weeks_end || 18);
+    const ws = Number(s.weeks_start || 1), we = Math.min(20, Number(s.weeks_end || 20));
     return Number(week) >= ws && Number(week) <= we;
   }
   function todayCoursesForTeacher(st, p, A) {
@@ -1271,7 +1272,11 @@
         filterBar(A, [
           h("select", { class: "select", onchange: (e) => { ui.semester = e.target.value; A.render(); } }, selectOptions([A.currentSemesterName || "2026-2027-1"], ui.semester)),
           h("select", { class: "select", onchange: (e) => { ui.week = e.target.value; A.render(); } }, selectOptions(
-            Array.from({ length: 30 }, (_, i) => ({ value: String(i + 1), label: `第 ${i + 1} 周${i + 1 === nowWeek ? "（本周）" : ""}` })), ui.week, "全部周次")),
+            Array.from({ length: 20 }, (_, i) => ({ value: String(i + 1), label: `第 ${i + 1} 周${i + 1 === nowWeek ? "（本周）" : ""}` })), ui.week, "全部周次")),
+          A.isAdmin() ? h("div", { class: "flex", style: "align-items:center;gap:6px" },
+            h("span", { class: "small muted" }, "当前周"),
+            h("input", { class: "input", id: "current-week", type: "number", min: 1, max: 20, value: nowWeek, style: "width:78px;padding:6px 8px" }),
+            h("button", { class: "btn btn-sm btn-ghost", onclick: () => saveCurrentWeek(A) }, "保存")) : null,
           A.isStudent()
             ? h("span", { class: "badge brand" }, st.classes.find((c) => c.id === A.profile.class_id)?.name || "本班")
             : h("select", { class: "select", onchange: (e) => { ui.class = e.target.value; A.render(); } }, selectOptions(st.classes.map((c) => ({ value: c.id, label: c.name })), ui.class)),
@@ -1309,6 +1314,27 @@
           A.alert("冻结优先级最高：冻结期内课表导入不得直接写入，冲突特批必须管理员二次确认。", "info")))));
   };
 
+  async function saveCurrentWeek(A) {
+    const el = document.getElementById("current-week");
+    const value = Number(el?.value);
+    if (!Number.isInteger(value) || value < 1 || value > 20) return toast("当前周需为 1-20 的整数", "err");
+    try {
+      if (A.demo) {
+        A.currentSemester = Object.assign({}, A.currentSemester || {}, { current_week: value });
+        A.currentSemesterName = A.currentSemesterName || "2026-2027-1";
+        A.currentSemesterId = A.currentSemesterId || "11111111-1111-1111-1111-111111111101";
+      } else {
+        const { error } = await A.client.from("semesters").update({ current_week: value }).eq("id", A.currentSemesterId);
+        if (error) throw error;
+        A.currentSemester = Object.assign({}, A.currentSemester || {}, { current_week: value });
+        await A.hydrate();
+      }
+      A.ui.schedule.week = "";
+      A.render();
+      toast(`当前教学周已设为第 ${value} 周`, "ok");
+    } catch (e) { toast(A.humanError(e), "err"); }
+  }
+
   function approveConflict(A, c) {
     confirm(A, "确认特批放行？", `${c.type}：${c.detail}。放行将写入正式课表并留痕。`, () => {
       A.action({ fn: "schedule-conflict-review", body: { conflict_id: c.id, decision: "approve" }, demo: () => { c.status = "approved"; }, action: "特批", module: "课表", detail: c.type, success: "已放行并留痕" });
@@ -1338,15 +1364,16 @@
     };
     const parseWeeks = (v) => {
       const t = String(v || "").replace(/第|周|／|\//g, "").trim();
-      if (!t || t === "全学期") return [[1, 18]];
+      if (!t || t === "全学期") return [[1, 20]];
+      let bad = false;
       const out = [];
       t.split(/[,，、;；]/).forEach((part) => {
         const m = part.match(/^([0-9]+)\s*[-~至]\s*([0-9]+)$/);
-        if (m) { out.push([Number(m[1]), Number(m[2])]); return; }
+        if (m) { const a = Number(m[1]), b = Number(m[2]); if (a < 1 || b > 20 || b < a) bad = true; else out.push([a, b]); return; }
         const n = Number(part);
-        if (Number.isInteger(n) && n >= 1) out.push([n, n]);
+        if (Number.isInteger(n) && n >= 1 && n <= 20) out.push([n, n]); else bad = true;
       });
-      return out.length ? out : null;
+      return bad || !out.length ? null : out;
     };
     const rows = [], errors = [];
     raw.slice(hasHeader ? 1 : 0).forEach((r, i) => {
@@ -1393,7 +1420,7 @@
     A.modal({
       title: "导入课表（带周次）", width: "760px",
       body: h("div", { class: "stack" },
-        A.alert("周次支持 1-18、3-8、1,3,5 等写法；非连续周次会自动拆成多条课表。系统按“同学期 + 同星期 + 时间重叠 + 周次重叠”检查班级、教师、教室冲突。", "info"),
+        A.alert("周次支持 1-20、3-8、1,3,5 等写法，一学期最多 20 周；非连续周次会自动拆成多条课表。系统按“同学期 + 同星期 + 时间重叠 + 周次重叠”检查班级、教师、教室冲突。", "info"),
         h("div", { class: "flex" }, h("button", { class: "btn btn-ghost", onclick: () => downloadCsv("课表导入模板.csv", ["学期", "周次", "星期", "节次", "开始时间", "结束时间", "班级", "课程", "教师工号", "教室"], []) }, "下载模板"),
           h("label", { class: "btn btn-ghost" }, "选择 Excel / CSV", file)),
         textarea),
@@ -1425,7 +1452,7 @@
   function exportSchedule(A) {
     const rows = A.store.schedules;
     downloadCsv("课表.csv", ["学期", "周次", "星期", "节次", "开始", "结束", "班级", "课程", "教师", "教室"],
-      rows.map((s) => [A.currentSemesterName, `${s.weeks_start || 1}-${s.weeks_end || 18}`, s.weekday, s.period, s.start_time, s.end_time, A.store.classes.find((c) => c.id === s.class_id)?.name || "", s.course_name, s.teacher_name, s.room_text]));
+      rows.map((s) => [A.currentSemesterName, `${s.weeks_start || 1}-${s.weeks_end || 20}`, s.weekday, s.period, s.start_time, s.end_time, A.store.classes.find((c) => c.id === s.class_id)?.name || "", s.course_name, s.teacher_name, s.room_text]));
     A.demoLog("导出", "课表", `${rows.length} 行`);
     toast("已导出课表", "ok");
   }
@@ -1668,8 +1695,8 @@
           h("select", { class: "select", onchange: (e) => { ui.class = e.target.value; A.render(); } }, selectOptions(st.classes.map((c) => ({ value: c.id, label: c.name })), ui.class)),
           h("input", { class: "input", list: "att-course", value: ui.course, oninput: (e) => { ui.course = e.target.value; }, onchange: (e) => { ui.course = e.target.value; }, placeholder: "课程名称（必填）" }),
           h("datalist", { id: "att-course" }, [...new Set(st.schedules.map((s) => s.course_name))].map((c) => h("option", { value: c }))),
-          h("input", { class: "input", list: "att-period", style: "width:110px", value: ui.period, oninput: (e) => { ui.period = e.target.value.trim() || "全天"; }, onchange: (e) => { ui.period = e.target.value.trim() || "全天"; }, placeholder: "节次" }),
-          h("datalist", { id: "att-period" }, ["1-2节", "3-4节", "5-6节", "7-8节", "晚自习", "全天"].map((p) => h("option", { value: p }))),
+          h("select", { class: "select", style: "width:120px", onchange: (e) => { ui.period = e.target.value; A.render(); } },
+            selectOptions(["1-2节", "3-4节", "5-6节", "7-8节", "9-10节", "晚自习", "全天"], ui.period)),
           h("input", { class: "input", type: "date", value: ui.date, oninput: (e) => { ui.date = e.target.value; }, onchange: (e) => { ui.date = e.target.value; } }),
           canUpload ? h("button", { class: "btn btn-sm btn-ghost", onclick: () => setAllAttendance(A, roster, "present") }, "全部出勤") : null,
           canUpload ? h("button", { class: "btn btn-sm btn-ghost", onclick: () => setAllAttendance(A, roster, "absent") }, "全部缺勤") : null,
@@ -2101,17 +2128,19 @@
   /* ---------------- 用户 ---------------- */
   A.views.users = function (A) {
     const st = A.store;
-    A.ui.users = A.ui.users || { q: "", role: "", selected: new Set() };
+    A.ui.users = A.ui.users || { q: "", role: "", selected: new Set(), tab: "list", pwdSelected: new Set(), pwdQ: "", pwdRole: "" };
     const ui = A.ui.users;
     if (!(ui.selected instanceof Set)) ui.selected = new Set(ui.selected || []);
+    if (!(ui.pwdSelected instanceof Set)) ui.pwdSelected = new Set(ui.pwdSelected || []);
+    if (A.isAdmin() && ui.tab === "password") return passwordManager(A);
     const rows = st.users.filter((u) => (!ui.role || u.role === ui.role) && (!ui.q || `${u.full_name}${u.login_no}`.toLowerCase().includes(ui.q.toLowerCase())));
     const counts = ["admin", "academic", "teacher", "counselor", "student"].map((r) => [r, st.users.filter((u) => u.role === r).length]);
     return h("div", {},
       page("用户与权限", "管理员可新建、删除、改资料、重置密码、停用账号、维护班级，并分配教师/辅导员/教务/学生权限", [
+        A.isAdmin() ? h("button", { class: "btn btn-ghost", onclick: () => { ui.tab = "password"; A.render(); } }, "修改密码") : null,
         h("button", { class: "btn btn-ghost", onclick: () => permissionMatrix(A) }, "权限分配"),
         A.isAdmin() ? h("button", { class: "btn btn-ghost", onclick: () => classManager(A) }, "班级管理") : null,
         A.isAdmin() ? h("button", { class: "btn btn-ghost", onclick: () => importUsers(A) }, "批量导入") : null,
-        A.isAdmin() && ui.selected.size ? h("button", { class: "btn btn-ghost", onclick: () => batchUserPassword(A) }, `批量改密（${ui.selected.size}）`) : null,
         h("button", { class: "btn btn-primary", onclick: () => createUser(A) }, "新建账号"),
       ]),
       h("div", { class: "grid grid-4" }, counts.map(([r, c]) => stat(ROLE_NAME(r), c, "♜", "启用账号" + st.users.filter((u) => u.role === r && u.is_active).length))),
@@ -2120,14 +2149,8 @@
           h("input", { class: "input search", placeholder: "搜索姓名 / 工号学号", value: ui.q, onchange: (e) => { ui.q = e.target.value.trim(); A.render(); } }),
           h("select", { class: "select", onchange: (e) => { ui.role = e.target.value; A.render(); } }, selectOptions([{ value: "admin", label: "管理员" }, { value: "academic", label: "教务" }, { value: "teacher", label: "教师" }, { value: "counselor", label: "辅导员" }, { value: "student", label: "学生" }], ui.role, "全部角色")),
           h("span", { class: "spacer" }), h("span", { class: "small muted" }, `共 ${rows.length} 人`),
-          A.isAdmin() ? h("label", { class: "small muted", style: "display:flex;align-items:center;gap:4px" },
-            h("input", { type: "checkbox", checked: rows.length > 0 && rows.every((u) => ui.selected.has(u.id)), onchange: (e) => {
-              rows.forEach((u) => e.target.checked ? ui.selected.add(u.id) : ui.selected.delete(u.id));
-              A.render();
-            } }), "全选当前") : null,
         ]),
         table([
-          { title: "", width: "34px", render: (u) => A.isAdmin() ? h("input", { type: "checkbox", checked: ui.selected.has(u.id), onchange: (e) => { e.target.checked ? ui.selected.add(u.id) : ui.selected.delete(u.id); A.render(); } }) : null },
           { title: "工号 / 学号", render: (u) => h("span", { class: "mono small" }, u.login_no) },
           { title: "姓名 / 用户名", render: (u) => h("b", {}, u.full_name) },
           { title: "角色", render: (u) => roleBadge(u.role) },
@@ -2140,6 +2163,85 @@
             A.isAdmin() ? h("button", { class: "btn btn-sm btn-danger", onclick: () => deleteUser(A, u) }, "删除") : null), width: "220px" },
         ], rows, { empty: "没有用户" })));
   };
+
+  function passwordManager(A) {
+    const st = A.store;
+    const ui = A.ui.users;
+    const rows = st.users.filter((u) => (!ui.pwdRole || u.role === ui.pwdRole)
+      && (!ui.pwdQ || `${u.full_name}${u.login_no}`.toLowerCase().includes(ui.pwdQ.toLowerCase())));
+    const selected = rows.filter((u) => ui.pwdSelected.has(u.id));
+    const pwd = h("input", { class: "input", id: "pwd-unified", type: "password", value: ui.pwdValue || "", placeholder: "输入统一新密码（8 位以上，含字母和数字）", oninput: (e) => { ui.pwdValue = e.target.value; } });
+    const must = h("input", { type: "checkbox", checked: ui.pwdMust !== false, id: "pwd-must", onchange: (e) => { ui.pwdMust = e.target.checked; } });
+    const allChecked = rows.length > 0 && rows.every((u) => ui.pwdSelected.has(u.id));
+    return h("div", {},
+      page("修改密码", "单独的统一改密模块：勾选任意账号，设置同一个新密码", [
+        h("button", { class: "btn btn-ghost", onclick: () => { ui.tab = "list"; A.render(); } }, "返回用户列表"),
+      ]),
+      A.alert("这里只改密码，不影响姓名、角色、班级和账号状态。密码只显示一次；默认要求对方下次登录时自行修改。", "info"),
+      h("div", { class: "card mt-16" },
+        h("div", { class: "card-head" }, h("h3", {}, "统一设置密码")),
+        h("div", { class: "card-body" }, h("div", { class: "stack" },
+          field("统一新密码", pwd, "8-72 位，必须同时包含字母和数字；留空则系统生成一个统一临时密码"),
+          h("label", { class: "small muted", style: "display:flex;align-items:center;gap:6px" }, must, "要求这些账号下次登录强制修改密码"),
+          h("div", { class: "flex" },
+            h("button", { class: "btn btn-primary", disabled: !selected.length, onclick: () => applyUnifiedPassword(A, selected) }, selected.length ? `统一修改 ${selected.length} 个账号密码` : "先勾选账号"),
+            h("span", { class: "small muted" }, "可随时返回用户列表重新选择"))))),
+      h("div", { class: "card mt-16" },
+        filterBar(A, [
+          h("input", { class: "input search", placeholder: "搜索姓名 / 工号学号", value: ui.pwdQ, onchange: (e) => { ui.pwdQ = e.target.value.trim(); A.render(); } }),
+          h("select", { class: "select", onchange: (e) => { ui.pwdRole = e.target.value; A.render(); } }, selectOptions([{ value: "admin", label: "管理员" }, { value: "academic", label: "教务" }, { value: "teacher", label: "教师" }, { value: "counselor", label: "辅导员" }, { value: "student", label: "学生" }], ui.pwdRole, "全部角色")),
+          h("label", { class: "small muted", style: "display:flex;align-items:center;gap:4px" },
+            h("input", { type: "checkbox", checked: allChecked, onchange: (e) => { rows.forEach((u) => e.target.checked ? ui.pwdSelected.add(u.id) : ui.pwdSelected.delete(u.id)); A.render(); } }), "全选当前"),
+          h("span", { class: "spacer" }),
+          h("span", { class: "badge brand" }, `已选 ${selected.length} 人`),
+        ]),
+        table([
+          { title: "", width: "34px", render: (u) => h("input", { type: "checkbox", checked: ui.pwdSelected.has(u.id), onchange: (e) => { e.target.checked ? ui.pwdSelected.add(u.id) : ui.pwdSelected.delete(u.id); A.render(); } }) },
+          { title: "工号 / 学号", render: (u) => h("span", { class: "mono small" }, u.login_no) },
+          { title: "姓名", render: (u) => h("b", {}, u.full_name) },
+          { title: "角色", render: (u) => roleBadge(u.role) },
+          { title: "班级", render: (u) => u.class_id ? st.classes.find((c) => c.id === u.class_id)?.name || "—" : "—" },
+          { title: "状态", render: (u) => b(u.is_active ? "active" : "inactive") },
+          { title: "首次改密", render: (u) => u.must_change_password ? b("pending", "待改密") : h("span", { class: "muted small" }, "已完成") },
+        ], rows, { empty: "没有匹配的账号" })));
+  }
+
+  async function applyUnifiedPassword(A, selected) {
+    if (!selected.length) return toast("请先勾选账号", "err");
+    const value = (document.getElementById("pwd-unified")?.value || A.ui.users.pwdValue || "").trim();
+    const mustChange = document.getElementById("pwd-must")?.checked !== false;
+    if (value && !(value.length >= 8 && value.length <= 72 && /[A-Za-z]/.test(value) && /[0-9]/.test(value))) {
+      return toast("密码需 8-72 位，同时包含字母和数字", "err");
+    }
+    try {
+      if (A.demo) {
+        const pwd = value || "demo123";
+        A.ui.users.pwdSelected.clear(); A.ui.users.pwdValue = "";
+        A.render();
+        return batchPasswordResult(A, selected, pwd, mustChange);
+      }
+      const res = await A.invoke("admin-users", { action: "batch_password", user_ids: selected.map((u) => u.id), password: value || null, must_change_password: mustChange });
+      A.ui.users.pwdSelected.clear(); A.ui.users.pwdValue = "";
+      await A.hydrate(); A.render();
+      batchPasswordResult(A, res.data.users || [], res.data.password, res.data.must_change_password, res.data);
+    } catch (e) { toast(A.humanError(e), "err"); }
+  }
+
+  function batchPasswordResult(A, users, password, mustChange, meta = {}) {
+    A.modal({
+      title: "统一改密完成", width: "680px",
+      body: h("div", { class: "stack" },
+        A.alert(`已修改 ${users.length} 个账号${meta.failed ? `，失败 ${meta.failed} 个` : ""}。密码只显示一次。`, "ok"),
+        detailGrid([["统一密码", password], ["下次登录改密", mustChange ? "是" : "否"]]),
+        table([{ title: "姓名", key: "full_name" }, { title: "工号/学号", key: "login_no" }, { title: "密码", render: () => password }], users),
+        (meta.errors || []).length ? table([{ title: "账号", key: "user_id" }, { title: "原因", key: "error" }], meta.errors) : null),
+      footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "关闭"),
+        h("button", { class: "btn btn-primary", onclick: async () => {
+          const text = `统一密码：${password}\n` + users.map((u) => `${u.full_name} ${u.login_no}`).join("\n");
+          try { await navigator.clipboard.writeText(text); toast("账号信息已复制", "ok"); } catch { toast("复制失败，请手动记录", "err"); }
+        } }, "复制账号信息")],
+    });
+  }
 
   function roleBadge(role) { return A.roleBadge(role); }
   function permissionMatrix(A) {
