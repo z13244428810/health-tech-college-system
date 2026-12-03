@@ -1345,8 +1345,8 @@
     const rows = st.users.filter((u) => (!ui.role || u.role === ui.role) && (!ui.q || `${u.full_name}${u.login_no}`.toLowerCase().includes(ui.q.toLowerCase())));
     const counts = ["admin", "academic", "teacher", "student"].map((r) => [r, st.users.filter((u) => u.role === r).length]);
     return h("div", {},
-      page("用户与权限", "管理员可新建、删除、改资料、重置密码、停用账号，并维护班级", [
-        h("button", { class: "btn btn-ghost", onclick: () => permissionMatrix(A) }, "权限矩阵"),
+      page("用户与权限", "管理员可新建、删除、改资料、重置密码、停用账号、维护班级，并分配教师/教务/学生权限", [
+        h("button", { class: "btn btn-ghost", onclick: () => permissionMatrix(A) }, "权限分配"),
         A.isAdmin() ? h("button", { class: "btn btn-ghost", onclick: () => classManager(A) }, "班级管理") : null,
         h("button", { class: "btn btn-ghost", onclick: () => importUsers(A) }, "批量导入"),
         h("button", { class: "btn btn-primary", onclick: () => createUser(A) }, "新建账号"),
@@ -1374,27 +1374,72 @@
 
   function roleBadge(role) { return A.roleBadge(role); }
   function permissionMatrix(A) {
-    const rows = [
-      ["资产台账", "全量读写 / 导入导出", "全校只读 / 导出", "本班只读", "—"],
-      ["借出审批", "终审 / 归还", "查看", "申请 / 查看", "—"],
-      ["报修", "受理 / 派单 / 关闭", "查看 / 导出", "提交 / 评价", "提交 / 评价"],
-      ["课表", "导入 / 冲突特批", "审核 / 查看", "查看 / 调窜申请", "查看本班"],
-      ["出勤", "全量 / 白名单", "全校查看", "授课班级上传", "本人查看"],
-      ["任务", "分配 / 导入", "查看", "查看 / 回填", "—"],
-      ["统计", "全校", "本人", "本人", "本人"],
+    const PAGES = [
+      ["dashboard", "工作台"], ["assets", "资产台账"], ["rooms", "房间视图"],
+      ["loans", "借出管理"], ["repairs", "报修管理"], ["schedule", "课表管理"],
+      ["changes", "调窜课"], ["attendance", "出勤管理"], ["leave", "请假管理"],
+      ["tasks", "工作任务"], ["stats", "数据统计"], ["logs", "操作日志"],
+      ["notifications", "通知中心"],
     ];
+    const ROLES = [["teacher", "教师"], ["academic", "教务"], ["student", "学生"]];
+    const stored = A.site?.role_permissions || {};
+    const boxes = {};
+    const selected = {};
+    for (const [role] of ROLES) {
+      selected[role] = Array.isArray(stored[role]) ? stored[role].slice() : A.pageDefaults(role);
+      boxes[role] = {};
+    }
+    const rows = PAGES.map(([key, label]) => {
+      const r = { key, label };
+      for (const [role] of ROLES) {
+        r[role] = h("input", {
+          type: "checkbox",
+          checked: selected[role].includes(key),
+          onchange: (e) => {
+            const on = e.target.checked;
+            selected[role] = selected[role].filter((x) => x !== key);
+            if (on) selected[role].push(key);
+          },
+        });
+        boxes[role][key] = r[role];
+      }
+      return r;
+    });
+    const save = h("button", { class: "btn btn-primary" }, "保存权限");
+    save.addEventListener("click", async () => {
+      const role_permissions = {};
+      for (const [role] of ROLES) role_permissions[role] = PAGES.filter(([key]) => boxes[role][key].checked).map(([key]) => key);
+      save.disabled = true;
+      save.textContent = "保存中…";
+      try {
+        if (A.demo) {
+          A.saveSite({ role_permissions });
+        } else {
+          await A.invoke("site-config", { role_permissions });
+          A.site.role_permissions = role_permissions;
+          await A.hydrate();
+        }
+        A.closeModal();
+        A.render();
+        A.toast("角色权限已保存，相关人员刷新后生效", "ok");
+      } catch (e) {
+        save.disabled = false;
+        save.textContent = "保存权限";
+        A.toast("保存失败：" + (e.message || e), "err");
+      }
+    });
     A.modal({
-      title: "RBAC + 数据范围权限矩阵", width: "860px",
+      title: "角色权限分配", width: "760px",
       body: h("div", { class: "stack" },
-        A.alert("功能权限 + 数据范围（全校 / 班级 / 本人）同时生效；敏感写操作走 Edge Functions 并校验 actor_uid。", "info"),
+        A.alert("管理员固定拥有全部页面。教师、教务、学生的页面访问权限由管理员在这里勾选；保存后对应账号刷新页面生效。用户管理、系统设置始终仅管理员可用。", "info"),
         table([
-          { title: "模块", render: (x) => h("b", {}, x.m) },
-          { title: "管理员", key: "a" },
-          { title: "教务", key: "b" },
-          { title: "教师", key: "c" },
-          { title: "学生", key: "d" },
-        ], rows.map((r) => ({ m: r[0], a: r[1], b: r[2], c: r[3], d: r[4] })))),
-      footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "关闭")],
+          { title: "页面", render: (x) => h("b", {}, x.label) },
+          { title: "管理员", render: () => h("span", { class: "badge" }, "全部") },
+          { title: "教师", render: (x) => x.teacher },
+          { title: "教务", render: (x) => x.academic },
+          { title: "学生", render: (x) => x.student },
+        ], rows)),
+      footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "取消"), save],
     });
   }
 

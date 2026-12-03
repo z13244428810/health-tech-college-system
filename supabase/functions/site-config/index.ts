@@ -1,9 +1,16 @@
 // supabase/functions/site-config/index.ts
-// 修改标题/副标题/Logo/SLA；写前后值日志；替换 Logo 时清理旧对象。
+// 修改标题/副标题/Logo/SLA/角色页面权限；写前后值日志；替换 Logo 时清理旧对象。
 
 import { handle, readJson, assert, ok, HttpError, clientIp } from "../_shared/http.ts";
 import { requireUser, assertActor } from "../_shared/auth.ts";
 import { writeLog } from "../_shared/log.ts";
+
+// 可由管理员分配给教师/教务/学生的页面（用户管理与系统设置始终仅管理员）
+const PAGE_KEYS = new Set([
+  "dashboard", "assets", "rooms", "loans", "repairs", "schedule", "changes",
+  "attendance", "leave", "tasks", "stats", "logs", "notifications",
+]);
+const ROLE_KEYS = ["teacher", "academic", "student"] as const;
 
 Deno.serve((req) =>
   handle(req, async (req, requestId) => {
@@ -17,6 +24,7 @@ Deno.serve((req) =>
       repair_sla_normal_hours?: number;
       repair_sla_urgent_hours?: number;
       task_reminder_hours?: number;
+      role_permissions?: Record<string, string[]>;
     }>(req);
     assertActor(body.actor_uid, profile);
 
@@ -37,10 +45,29 @@ Deno.serve((req) =>
       if (!obj?.length) console.warn("[site-config] logo object not found", logoPath);
     }
 
+    let rolePermissions: Record<string, string[]> = before.role_permissions ?? {};
+    if (body.role_permissions !== undefined) {
+      assert(
+        body.role_permissions !== null && typeof body.role_permissions === "object" && !Array.isArray(body.role_permissions),
+        "角色权限格式不正确",
+      );
+      const extra = Object.keys(body.role_permissions).filter((k) => !ROLE_KEYS.includes(k as typeof ROLE_KEYS[number]));
+      assert(extra.length === 0, `不支持的角色：${extra.join("、")}`);
+      rolePermissions = {};
+      for (const role of ROLE_KEYS) {
+        const list = body.role_permissions[role];
+        assert(Array.isArray(list), `${role} 权限需为数组`);
+        const unknown = list.filter((k) => !PAGE_KEYS.has(String(k)));
+        assert(unknown.length === 0, `${role} 含未知页面：${unknown.join("、")}`);
+        rolePermissions[role] = [...new Set(list.map(String))];
+      }
+    }
+
     const patch: Record<string, unknown> = {
       title,
       subtitle,
       logo_path: logoPath,
+      role_permissions: rolePermissions,
       updated_by: profile.id,
       updated_at: new Date().toISOString(),
     };
@@ -78,12 +105,14 @@ Deno.serve((req) =>
           repair_sla_normal_hours: before.repair_sla_normal_hours,
           repair_sla_urgent_hours: before.repair_sla_urgent_hours,
           task_reminder_hours: before.task_reminder_hours,
+          role_permissions: before.role_permissions,
         },
         after: {
           title: after.title, subtitle: after.subtitle, logo_path: after.logo_path,
           repair_sla_normal_hours: after.repair_sla_normal_hours,
           repair_sla_urgent_hours: after.repair_sla_urgent_hours,
           task_reminder_hours: after.task_reminder_hours,
+          role_permissions: after.role_permissions,
         },
       },
       ip: clientIp(req),

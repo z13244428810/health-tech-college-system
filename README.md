@@ -70,7 +70,8 @@ python3 -m http.server 8765
 │   ├── 006_storage.sql            # Storage 桶与对象策略
 │   ├── 007_grants.sql             # public schema 表/序列/函数 GRANT
 │   ├── 008_fix_attendance_jsonb.sql # 已有库的出勤函数热修复
-│   └── 009_fix_leave_notify_null.sql # 请假通知空接收人修复
+│   ├── 009_fix_leave_notify_null.sql # 请假通知空接收人修复
+│   └── 010_role_permissions.sql     # 角色页面权限字段
 ├── supabase/
 │   ├── config.toml                # CLI 配置（admin-users 关闭网关 JWT）
 │   ├── .env.example               # Edge secrets 模板
@@ -99,6 +100,7 @@ python3 -m http.server 8765
 7. `sql/007_grants.sql`（补齐 `authenticated` / `service_role` 的表级权限；RLS 只控制行，不替代 GRANT）
 8. `sql/008_fix_attendance_jsonb.sql`（仅已有库需要；新装库的 `002_functions.sql` 已包含修复）
 9. `sql/009_fix_leave_notify_null.sql`（仅已有库需要；新装库的 `002_functions.sql` 已包含修复）
+10. `sql/010_role_permissions.sql`（角色页面权限字段；管理员可在“用户与权限 → 权限分配”中配置）
 
 要求 PostgreSQL 15+。脚本按空库设计，请勿在已有同名对象的库上重复执行。
 
@@ -236,7 +238,8 @@ tsc --noEmit --noCheck --target es2022 --module esnext \
 - `007_grants.sql` 已在真实项目执行；补齐表级 GRANT 后，`authenticated` 与 `service_role` 的 PostgREST 请求均正常
 - `008_fix_attendance_jsonb.sql` 已在真实项目执行；出勤保存、默认全勤与异常覆盖已通过线上验收
 - `009_fix_leave_notify_null.sql` 已在真实项目执行；学生提交请假、管理员收到待审批通知已通过线上验收
-- 9 个 SQL 文件同时通过 PostgreSQL 语法解析（`pglast`）
+- `010_role_permissions.sql` 已在真实项目执行；教师/教务/学生页面权限由管理员在系统内配置
+- 10 个 SQL 文件同时通过 PostgreSQL 语法解析（`pglast`）
 - 18 个 Edge Functions 与 4 个共享模块通过 TypeScript 语法解析（`tsc --noCheck`，非类型检查）
 - 前端 4 个 JS 文件通过 `node --check`
 - Playwright 遍历管理员 15 个页面、教师 13 个页面、学生 5 个页面，无 console/page error

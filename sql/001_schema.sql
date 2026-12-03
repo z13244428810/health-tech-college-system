@@ -99,6 +99,7 @@ create table if not exists public.site_config (
   repair_sla_normal_hours  int not null default 72 check (repair_sla_normal_hours > 0),
   repair_sla_urgent_hours  int not null default 24 check (repair_sla_urgent_hours > 0),
   task_reminder_hours      int not null default 24 check (task_reminder_hours > 0),
+  role_permissions         jsonb not null default '{}'::jsonb,
   updated_by               uuid references public.profiles (id),
   updated_at               timestamptz not null default now()
 );

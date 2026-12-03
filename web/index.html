@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#0b2f33" />
   <meta name="description" content="健康科技学院综合管理系统：资产耗材台账、房间、借出报修、课表、调窜课、出勤、请假、任务与统计。" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self' https://cdn.jsdelivr.net; script-src 'self' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://cdn.jsdelivr.net; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self';" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' https://cdn.jsdelivr.net; script-src 'self' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' https://fufpkpobdrpxbxmjfbka.supabase.co https://*.supabase.co wss://*.supabase.co https://cdn.jsdelivr.net; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self';" />
   <title>健康科技学院 · 综合管理系统</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230f766e'/%3E%3Cpath d='M32 14v36M14 32h36' stroke='white' stroke-width='9'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="assets/app.css" />
@@ -41,6 +41,12 @@
 
         <form id="login-form" autocomplete="on">
           <div class="login-error" id="login-error" role="alert"></div>
+          <div class="login-help" id="net-help">
+            <b>页面已打开，但数据库连接失败</b>
+            <p>先点下面的地址，确认手机能否直接打开 Supabase：</p>
+            <a id="net-health" href="#" target="_blank" rel="noopener">打开数据库测试地址</a>
+            <p>如果它也打不开，说明当前网络拦截了 Supabase。请切换 Wi‑Fi / 移动数据，关闭代理、VPN 或广告拦截后重试。若换网络仍不行，需要给数据库配置一个国内可访问的域名。</p>
+          </div>
           <div class="field">
             <label for="login-no">工号 / 学号</label>
             <input class="input" id="login-no" name="login_no" placeholder="如 admin / T2026001 / S2025001" autocomplete="username" />

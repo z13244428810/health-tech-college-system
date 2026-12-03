@@ -18,6 +18,7 @@
   const ROLE_NAMES = { admin: "管理员", academic: "教务", teacher: "教师", student: "学生" };
   const ROLE_TONES = { admin: "brand", academic: "info", teacher: "ok", student: "gray" };
 
+  const ASSIGNABLE_PAGES = ["dashboard", "assets", "rooms", "loans", "repairs", "schedule", "changes", "attendance", "leave", "tasks", "stats", "logs", "notifications"];
   const ACCESS = {
     admin: ["dashboard", "assets", "rooms", "loans", "repairs", "schedule", "changes", "attendance", "leave", "tasks", "users", "stats", "logs", "notifications", "settings"],
     academic: ["dashboard", "assets", "rooms", "loans", "repairs", "schedule", "changes", "attendance", "leave", "tasks", "stats", "logs", "notifications"],
@@ -287,8 +288,14 @@
       try {
         await this.ensureClient();
         const email = `${loginNo.toLowerCase()}@${CFG.AUTH_EMAIL_DOMAIN}`;
-        const { data, error } = await this.client.auth.signInWithPassword({ email, password: pwd });
-        if (error) throw error;
+        let data, error;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          ({ data, error } = await this.client.auth.signInWithPassword({ email, password: pwd }));
+          if (!error) break;
+          const retryable = /Failed to fetch|NetworkError/i.test(String(error.message || error));
+          if (!retryable || attempt === 2) throw error;
+          await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));
+        }
         const { data: profile, error: pErr } = await this.client.from("profiles")
           .select("id, login_no, full_name, role, class_id, phone, email, is_active, must_change_password")
           .eq("id", data.user.id).single();
@@ -299,7 +306,8 @@
         this.myAttendance = [];
         await this.hydrate();
       } catch (e) {
-        this.authError(this.humanError(e));
+        const raw = String((e && (e.message || e.error_description)) || e || "");
+        this.authError(this.humanError(e), /Failed to fetch|NetworkError/i.test(raw));
       }
     },
 
@@ -348,22 +356,33 @@
       this.toast("已退出登录");
     },
 
-    authError(msg) {
+    authError(msg, network = false) {
       const el = document.getElementById("login-error");
       el.textContent = msg;
       el.classList.add("show");
+      const help = document.getElementById("net-help");
+      if (help) {
+        if (network) {
+          const link = document.getElementById("net-health");
+          if (link) link.href = `${CFG.SUPABASE_URL}/auth/v1/health`;
+          help.classList.add("show");
+        } else {
+          help.classList.remove("show");
+        }
+      }
     },
 
     clearAuthError() {
       const el = document.getElementById("login-error");
       el.textContent = "";
       el.classList.remove("show");
+      document.getElementById("net-help")?.classList.remove("show");
     },
 
     humanError(e) {
       const msg = String((e && (e.message || e.error_description)) || e || "未知错误");
       if (/Invalid login credentials/i.test(msg)) return "工号/学号或密码不正确";
-      if (/Failed to fetch|NetworkError/i.test(msg)) return "网络不可用，请检查 Supabase 配置";
+      if (/Failed to fetch|NetworkError/i.test(msg)) return "页面已打开，但数据库连接失败（Supabase 不可达）";
       if (/Email not confirmed/i.test(msg)) return "账号邮箱未确认，请联系管理员";
       return msg;
     },
@@ -444,8 +463,8 @@
       const [path, qs] = raw.split("?");
       this.route = path;
       this.query = new URLSearchParams(qs || "");
-      const allowed = ACCESS[this.profile.role] || [];
-      if (!allowed.includes(path) && path !== "notifications") this.route = "forbidden";
+      const allowed = this.allowedPages();
+      if (!allowed.includes(path)) this.route = "forbidden";
       this.render();
     },
 
@@ -456,7 +475,21 @@
     },
 
     can(path) {
-      return (ACCESS[this.profile?.role] || []).includes(path);
+      return this.allowedPages().includes(path);
+    },
+
+    // 管理员可在“用户与权限”中分配教师/教务/学生的页面访问；管理员始终全部可见
+    allowedPages() {
+      const role = this.profile?.role;
+      if (!role) return [];
+      if (role === "admin") return ACCESS.admin;
+      const configured = this.site?.role_permissions?.[role];
+      if (Array.isArray(configured)) return configured.filter((k) => ASSIGNABLE_PAGES.includes(k));
+      return ACCESS[role] || [];
+    },
+
+    pageDefaults(role) {
+      return (ACCESS[role] || []).filter((k) => ASSIGNABLE_PAGES.includes(k));
     },
 
     visibleNotifications() {
