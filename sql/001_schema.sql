@@ -532,7 +532,7 @@ create table if not exists public.attendance_sessions (
 );
 
 create unique index if not exists ux_attendance_sessions_key
-  on public.attendance_sessions (class_id, course_name, attend_date, period);
+  on public.attendance_sessions (semester_id, class_id, course_name, attend_date, period);
 create index if not exists ix_attendance_sessions_date on public.attendance_sessions (attend_date desc);
 create index if not exists ix_attendance_sessions_class on public.attendance_sessions (class_id, attend_date desc);
 
@@ -551,7 +551,7 @@ create table if not exists public.attendance_records (
   note        text,
   created_at  timestamptz not null default now(),
   updated_at  timestamptz not null default now(),
-  unique (class_id, course_name, attend_date, period, student_id)
+  unique (semester_id, class_id, course_name, attend_date, period, student_id)
 );
 
 create index if not exists ix_attendance_student_date on public.attendance_records (student_id, attend_date);

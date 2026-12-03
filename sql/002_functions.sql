@@ -1146,7 +1146,7 @@ begin
   insert into public.attendance_sessions
     (semester_id, class_id, course_name, attend_date, period, source, recorded_by, updated_at)
   values (p_semester, p_class, trim(p_course), p_date, v_period, v_source, p_actor, now())
-  on conflict (class_id, course_name, attend_date, period) do update
+  on conflict (semester_id, class_id, course_name, attend_date, period) do update
     set semester_id = excluded.semester_id,
         source = excluded.source,
         recorded_by = excluded.recorded_by,
@@ -1161,7 +1161,7 @@ begin
     values (p_semester, p_class, trim(p_course), p_date, v_period, v_session,
             (v_item ->> 'student_id')::uuid, v_item ->> 'status', v_source, p_actor,
             nullif(v_item ->> 'note', ''))
-    on conflict (class_id, course_name, attend_date, period, student_id) do update
+    on conflict (semester_id, class_id, course_name, attend_date, period, student_id) do update
       set session_id = excluded.session_id, status = excluded.status, source = excluded.source,
           recorded_by = excluded.recorded_by, note = excluded.note, updated_at = now();
     v_count := v_count + 1;

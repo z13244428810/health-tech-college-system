@@ -24,8 +24,9 @@ create table if not exists public.attendance_sessions (
   check (end_time is null or start_time is null or end_time > start_time)
 );
 
-create unique index if not exists ux_attendance_sessions_key
-  on public.attendance_sessions (class_id, course_name, attend_date, period);
+drop index if exists public.ux_attendance_sessions_key;
+create unique index ux_attendance_sessions_key
+  on public.attendance_sessions (semester_id, class_id, course_name, attend_date, period);
 create index if not exists ix_attendance_sessions_date on public.attendance_sessions (attend_date desc);
 create index if not exists ix_attendance_sessions_class on public.attendance_sessions (class_id, attend_date desc);
 
@@ -49,11 +50,12 @@ end $$;
 
 create index if not exists ix_attendance_session on public.attendance_records (session_id);
 
--- 旧唯一键改为“班级 + 课程 + 日期 + 节次 + 学生”
+-- 旧唯一键改为“学期 + 班级 + 课程 + 日期 + 节次 + 学生”
 alter table public.attendance_records
   drop constraint if exists attendance_records_class_id_course_name_attend_date_student_key;
-create unique index if not exists ux_attendance_records_period_student
-  on public.attendance_records (class_id, course_name, attend_date, period, student_id);
+drop index if exists public.ux_attendance_records_period_student;
+create unique index ux_attendance_records_period_student
+  on public.attendance_records (semester_id, class_id, course_name, attend_date, period, student_id);
 
 -- 3. 历史数据回填：无 session_id 的记录按原唯一键生成场次
 do $$
@@ -72,7 +74,7 @@ begin
     values
       (r.semester_id, r.class_id, r.course_name, r.attend_date, r.period,
        'teacher', null, now())
-    on conflict (class_id, course_name, attend_date, period) do update
+    on conflict (semester_id, class_id, course_name, attend_date, period) do update
       set updated_at = now()
     returning id into v_session;
 
@@ -143,7 +145,7 @@ begin
   insert into public.attendance_sessions
     (semester_id, class_id, course_name, attend_date, period, source, recorded_by, updated_at)
   values (p_semester, p_class, trim(p_course), p_date, v_period, v_source, p_actor, now())
-  on conflict (class_id, course_name, attend_date, period) do update
+  on conflict (semester_id, class_id, course_name, attend_date, period) do update
     set semester_id = excluded.semester_id,
         source = excluded.source,
         recorded_by = excluded.recorded_by,
@@ -158,7 +160,7 @@ begin
     values (p_semester, p_class, trim(p_course), p_date, v_period, v_session,
             (v_item ->> 'student_id')::uuid, v_item ->> 'status', v_source, p_actor,
             nullif(v_item ->> 'note', ''))
-    on conflict (class_id, course_name, attend_date, period, student_id) do update
+    on conflict (semester_id, class_id, course_name, attend_date, period, student_id) do update
       set session_id = excluded.session_id, status = excluded.status, source = excluded.source,
           recorded_by = excluded.recorded_by, note = excluded.note, updated_at = now();
     v_count := v_count + 1;

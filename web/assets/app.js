@@ -737,7 +737,8 @@
           return null;
         }
       };
-      const [profiles, classes, rooms, assets, loans, repairs, schedules, changes, tasks, leaves, grants, notifications, operationLogs, exportLogs, exportWeekly, operationWeekly, moduleDistribution] = await Promise.all([
+      const [semester, profiles, classes, rooms, assets, loans, repairs, schedules, changes, tasks, leaves, grants, notifications, operationLogs, exportLogs, exportWeekly, operationWeekly, moduleDistribution] = await Promise.all([
+        q("semesters", "id, name, is_current", (r) => r.eq("is_current", true).maybeSingle()),
         q("profiles", "id, login_no, full_name, role, class_id, phone, email, is_active, must_change_password"),
         q("classes", "id, name, grade, major, head_teacher_id, counselor_id", (r) => r.is("deleted_at", null).eq("is_active", true)),
         q("v_room_summary"),
@@ -760,6 +761,8 @@
         // 真实模式必须用服务端结果覆盖本地 mock，即使结果为空
         this.store[key] = data ? (mapper ? data.map(mapper) : data) : [];
       };
+      this.currentSemesterId = (semester && semester.id) || "11111111-1111-1111-1111-111111111101";
+      this.currentSemesterName = (semester && semester.name) || "2026-2027-1";
       apply("users", profiles);
       apply("classes", classes);
       apply("rooms", rooms);

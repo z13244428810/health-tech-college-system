@@ -1263,7 +1263,7 @@
     A.attKey = null; A.attRecords = null;
     const done = A.action({
       fn: "attendance-save",
-      body: { class_id: ui.class, semester_id: "11111111-1111-1111-1111-111111111101", course_name: ui.course.trim(), period, date: ui.date, records },
+      body: { class_id: ui.class, semester_id: A.currentSemesterId || "11111111-1111-1111-1111-111111111101", course_name: ui.course.trim(), period, date: ui.date, records },
       demo: () => {},
       action: "上报", module: "出勤", detail: `${ui.course} ${ui.date} ${period} 异常 ${records.filter((x) => x.status !== "present").length} 人 / 应到 ${records.length} 人`,
       success: "已保存本节课：场次和全部学生明细已留存",
@@ -1280,6 +1280,7 @@
 
   function setAllAttendance(A, roster, status) {
     if (!roster.length) return toast("该班暂无学生", "err");
+    if (status === "absent" && !confirm(`确认把本班 ${roster.length} 名学生全部标为缺勤？`)) return;
     roster.forEach((r) => { r.status = status; });
     document.querySelectorAll("[data-att-status]").forEach((el) => { el.value = status; });
     toast(status === "present" ? "已把本页全部学生设为出勤，记得保存" : "已把本页全部学生设为缺勤，记得保存", status === "present" ? "ok" : "warn");
