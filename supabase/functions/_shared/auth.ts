@@ -17,8 +17,10 @@ export interface Profile {
 }
 
 export function serviceClient(): SupabaseClient {
-  const url = Deno.env.get("SUPABASE_URL");
-  const key = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  const url = Deno.env.get("APP_SUPABASE_URL") ?? Deno.env.get("SUPABASE_URL");
+  const key = Deno.env.get("APP_SERVICE_ROLE_KEY")
+    ?? Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")
+    ?? Deno.env.get("SUPABASE_SECRET_KEY");
   if (!url || !key) throw new HttpError(500, "INTERNAL", "缺少 Supabase 服务端环境变量");
   return createClient(url, key, {
     auth: { persistSession: false, autoRefreshToken: false },
@@ -91,6 +93,9 @@ export async function assertNoAdmin(db: SupabaseClient): Promise<void> {
     .from("profiles")
     .select("id", { count: "exact", head: true })
     .eq("role", "admin");
-  if (error) throw new HttpError(500, "INTERNAL", "检查管理员状态失败");
+  if (error) {
+    console.error("[assertNoAdmin]", error);
+    throw new HttpError(500, "INTERNAL", "检查管理员状态失败");
+  }
   if ((count ?? 0) > 0) throw new HttpError(409, "CONFLICT", "系统已存在管理员，bootstrap 已关闭");
 }

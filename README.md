@@ -67,7 +67,8 @@ python3 -m http.server 8765
 │   ├── 003_rls.sql                # 全表 RLS 策略
 │   ├── 004_views.sql              # 统计与业务视图
 │   ├── 005_seed.sql               # 站点配置、学期、班级、房间、资产种子
-│   └── 006_storage.sql            # Storage 桶与对象策略
+│   ├── 006_storage.sql            # Storage 桶与对象策略
+│   └── 007_grants.sql             # public schema 表/序列/函数 GRANT
 ├── supabase/
 │   ├── config.toml                # CLI 配置（admin-users 关闭网关 JWT）
 │   ├── .env.example               # Edge secrets 模板
@@ -93,6 +94,7 @@ python3 -m http.server 8765
 4. `sql/004_views.sql`
 5. `sql/005_seed.sql`（含默认站点配置、2 个学期、6 个班级、8 个房间与示例资产；正式上线前请按实际名单调整/清理）
 6. `sql/006_storage.sql`
+7. `sql/007_grants.sql`（补齐 `authenticated` / `service_role` 的表级权限；RLS 只控制行，不替代 GRANT）
 
 要求 PostgreSQL 15+。脚本按空库设计，请勿在已有同名对象的库上重复执行。
 
@@ -224,8 +226,9 @@ tsc --noEmit --noCheck --target es2022 --module esnext \
 
 已验证：
 
-- `001`–`005` 已在真实 Supabase SQL Editor 执行成功；`006` 首次执行发现 `storage.objects.owner_id`（text）与 `auth.uid()`（uuid）类型不匹配，已改为显式 `::text`，待复跑确认
-- 6 个 SQL 文件同时通过 PostgreSQL 语法解析（`pglast`）
+- `001`–`006` 已在真实 Supabase SQL Editor 执行成功；`006` 首次执行发现 `owner_id`（text）与 `auth.uid()`（uuid）类型不匹配，已改为显式 `::text`
+- `007_grants.sql` 已在真实项目执行；补齐表级 GRANT 后，`authenticated` 与 `service_role` 的 PostgREST 请求均正常
+- 7 个 SQL 文件同时通过 PostgreSQL 语法解析（`pglast`）
 - 16 个 Edge Functions 与 4 个共享模块通过 TypeScript 语法解析（`tsc --noCheck`，非类型检查）
 - 前端 4 个 JS 文件通过 `node --check`
 - Playwright 遍历管理员 15 个页面、教师 13 个页面、学生 5 个页面，无 console/page error
@@ -233,7 +236,7 @@ tsc --noEmit --noCheck --target es2022 --module esnext \
 
 尚未完成/需在真实环境联调：
 
-- `006` 修复后尚未复跑；数据库函数、RLS 策略与并发扣减仍需在真实 Supabase 上做集成测试
+- 数据库函数、RLS 策略与并发扣减仍需补充集成测试；当前已完成管理员真实登录与主要页面读取验证
 - 前端真实模式（登录、`hydrate()` 字段映射、Edge 调用）尚未联调，当前以演示模式验收
 - 表格导入前端目前以 CSV 粘贴解析为主，xlsx 需接 SheetJS（后端导入已按表格行处理）
 - 设置页 Logo 目前为本地预览 + `logo_path`，Storage 直传与旧文件清理需联调

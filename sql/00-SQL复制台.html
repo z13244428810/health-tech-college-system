@@ -26,9 +26,9 @@ footer{color:#6b7c78;font-size:12px;margin-top:16px}
 <body>
 <header><h1>SQL 复制台</h1><p>健康科技学院综合管理系统 · Supabase SQL Editor 逐段执行</p></header>
 <div class="wrap">
-  <div class="notice"><b>执行方式：</b>在 Supabase SQL Editor 中新建查询，按 001 → 006 的顺序，每次只粘贴并运行一段，等待成功后再运行下一段。不要一次性粘贴全部。若中途报错，先停下，把错误信息发我。</div>
+  <div class="notice"><b>执行方式：</b>在 Supabase SQL Editor 中新建查询，按 001 → 007 的顺序，每次只粘贴并运行一段，等待成功后再运行下一段。不要一次性粘贴全部。若中途报错，先停下，把错误信息发我。</div>
   <div class="layout">
-    <nav class="tabs"><button class="tab active" data-i="0"><b>001 建表与约束</b><small>枚举、表、索引、外键、检查约束。必须先执行。</small></button><button class="tab" data-i="1"><b>002 数据库函数与触发器</b><small>库存校验、审批、课表、日志、归档等函数。</small></button><button class="tab" data-i="2"><b>003 全表 RLS 策略</b><small>所有业务表的行级安全策略。</small></button><button class="tab" data-i="3"><b>004 统计与业务视图</b><small>台账、房间、出勤、SLA、任务与统计视图。</small></button><button class="tab" data-i="4"><b>005 种子数据</b><small>站点配置、学期、班级、房间、示例资产。</small></button><button class="tab" data-i="5"><b>006 Storage 桶与策略</b><small>branding / attachments / imports / exports。</small></button></nav>
+    <nav class="tabs"><button class="tab active" data-i="0"><b>001 建表与约束</b><small>枚举、表、索引、外键、检查约束。必须先执行。</small></button><button class="tab" data-i="1"><b>002 数据库函数与触发器</b><small>库存校验、审批、课表、日志、归档等函数。</small></button><button class="tab" data-i="2"><b>003 全表 RLS 策略</b><small>所有业务表的行级安全策略。</small></button><button class="tab" data-i="3"><b>004 统计与业务视图</b><small>台账、房间、出勤、SLA、任务与统计视图。</small></button><button class="tab" data-i="4"><b>005 种子数据</b><small>站点配置、学期、班级、房间、示例资产。</small></button><button class="tab" data-i="5"><b>006 Storage 桶与策略</b><small>branding / attachments / imports / exports。</small></button><button class="tab" data-i="6"><b>007 表与函数权限</b><small>补齐 authenticated / service_role 的表级 GRANT。必须在 006 后执行。</small></button></nav>
     <main><section class="panel active" data-i="0">
   <div class="panel-head"><div><h2>001 建表与约束</h2><p>枚举、表、索引、外键、检查约束。必须先执行。</p></div>
   <div class="actions"><button class="copy" data-i="0">复制本段 SQL</button><span class="state" data-state="0"></span></div></div>
@@ -3000,6 +3000,39 @@ using (bucket_id = &#x27;attachments&#x27; and public.is_admin());
 -- imports / exports / branding 不开放前端写，只能由 Edge Function（service_role）写入
 
 commit;
+</textarea>
+</section><section class="panel" data-i="6">
+  <div class="panel-head"><div><h2>007 表与函数权限</h2><p>补齐 authenticated / service_role 的表级 GRANT。必须在 006 后执行。</p></div>
+  <div class="actions"><button class="copy" data-i="6">复制本段 SQL</button><span class="state" data-state="6"></span></div></div>
+  <textarea spellcheck="false" readonly data-sql="6">-- 007_grants.sql
+-- 作用：为 PostgREST / Edge Functions 补齐 public schema 的表、序列与函数权限。
+-- 背景：RLS 只负责“行级可见性”，不代表角色自动拥有表级 SELECT/INSERT 权限；
+--       Supabase 新项目不会自动为 public 表授予 authenticated / service_role 权限。
+-- 幂等：可重复执行。
+
+grant usage on schema public to anon, authenticated, service_role;
+
+-- 登录用户：表级读写交给 RLS 策略做行级裁决
+grant select, insert, update, delete on all tables in schema public to authenticated;
+
+-- 服务端：Edge Functions 需要完整读写（仍不绕过显式 GRANT）
+grant all privileges on all tables in schema public to service_role;
+
+-- 匿名访问：仅站点配置需要公开读取
+grant select on public.site_config to anon;
+
+grant usage, select on all sequences in schema public to authenticated, service_role;
+grant execute on all functions in schema public to authenticated, service_role;
+
+-- 未来新增表/序列时保持同样授权
+alter default privileges in schema public
+  grant select, insert, update, delete on tables to authenticated;
+alter default privileges in schema public
+  grant all privileges on tables to service_role;
+alter default privileges in schema public
+  grant usage, select on sequences to authenticated, service_role;
+alter default privileges in schema public
+  grant execute on functions to authenticated, service_role;
 </textarea>
 </section></main>
   </div>

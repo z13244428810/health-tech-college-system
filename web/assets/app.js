@@ -183,6 +183,7 @@
       this.store = clone(window.MOCK || {});
       this.site = Object.assign({}, this.store.site, this.loadSite());
       this.applyBrand();
+      document.getElementById("demo-login")?.classList.toggle("hidden", !this.demo);
 
       document.getElementById("login-form").addEventListener("submit", (e) => {
         e.preventDefault();
@@ -257,6 +258,7 @@
     },
 
     async loginDemo(uid) {
+      if (!this.demo) return this.authError("当前为真实环境，请使用工号/学号登录");
       const user = this.store.users.find((x) => x.id === uid);
       if (!user) return this.authError("演示账号不存在");
       localStorage.setItem("hcs_demo_uid", uid);
@@ -561,18 +563,19 @@
         q("profiles", "id, login_no, full_name, role, class_id, phone, email, is_active, must_change_password"),
         q("classes", "id, name, grade, major"),
         q("rooms", "id, code, name, building, floor, room_type, owner_id"),
-        q("v_assets_with_stock"),
+        q("v_asset_ledger"),
         q("asset_loans", "*"),
         q("asset_repairs", "*"),
-        q("schedules", "*", (r) => r.eq("is_active", true).limit(500)),
+        q("schedules", "*", (r) => r.limit(500)),
         q("schedule_changes", "*"),
         q("teaching_tasks", "*"),
         q("notifications", "*", (r) => r.order("created_at", { ascending: false }).limit(30)),
-        q("operation_logs", "*", (r) => r.order("created_at", { ascending: false }).limit(50)),
-        q("export_logs", "*", (r) => r.order("created_at", { ascending: false }).limit(50)),
+        q("operation_log", "*", (r) => r.order("created_at", { ascending: false }).limit(50)),
+        q("export_log", "*", (r) => r.order("created_at", { ascending: false }).limit(50)),
       ]);
       const apply = (key, data, mapper) => {
-        if (data && data.length) this.store[key] = mapper ? data.map(mapper) : data;
+        // 真实模式必须用服务端结果覆盖本地 mock，即使结果为空
+        this.store[key] = data ? (mapper ? data.map(mapper) : data) : [];
       };
       apply("users", profiles);
       apply("classes", classes);
