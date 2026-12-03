@@ -511,6 +511,8 @@
 
     render() {
       if (!this.profile) return this.showAuth(false);
+      if (this.rendering) return;
+      this.rendering = true;
       this.showAuth(true);
       let [title, sub] = TITLES[this.route] || ["页面不存在", ""];
       if (this.profile.role === "student" && this.route === "attendance") { title = "我的出勤"; sub = "仅展示本人记录"; }
@@ -532,6 +534,7 @@
       const unread = this.visibleNotifications().filter((n) => !n.read_at).length;
       document.querySelector(".dot")?.classList.toggle("hidden", unread === 0);
       document.getElementById("sidebar").classList.remove("open");
+      this.rendering = false;
     },
 
     buildNav() {

@@ -17,6 +17,7 @@ interface AssetInput {
   purchase_date?: string | null;
   expiry_date?: string | null;
   low_stock_threshold?: number | string;
+  status?: string | null;
   note?: string | null;
 }
 
@@ -79,6 +80,82 @@ async function createAsset(db: ReturnType<typeof serviceClient>, input: AssetInp
   return asset;
 }
 
+async function updateAsset(db: ReturnType<typeof serviceClient>, id: string, input: AssetInput) {
+  const { data: existing, error: loadError } = await db.from("assets")
+    .select("id, code, name, category, spec, unit_price, quantity, room_id, owner_id, purchase_date, expiry_date, low_stock_threshold, status, note")
+    .eq("id", id).maybeSingle();
+  if (loadError) throw new HttpError(500, "INTERNAL", `读取资产失败：${loadError.message}`);
+  if (!existing) throw new HttpError(404, "NOT_FOUND", "资产不存在或已删除");
+
+  const name = input.name === undefined ? existing.name : String(input.name ?? "").trim();
+  assert(name.length >= 1 && name.length <= 120, "品名必填，且不超过 120 字");
+  const unitPrice = input.unit_price === undefined ? Number(existing.unit_price) : Number(input.unit_price);
+  const quantity = input.quantity === undefined ? Number(existing.quantity) : Number(input.quantity);
+  assert(Number.isFinite(unitPrice) && unitPrice >= 0, "单价必须是非负数字");
+  assert(Number.isInteger(quantity) && quantity >= 0 && quantity <= 1_000_000, "数量必须是非负整数");
+  const threshold = input.low_stock_threshold === undefined
+    ? Number(existing.low_stock_threshold)
+    : Number(input.low_stock_threshold);
+  assert(Number.isInteger(threshold) && threshold >= 0, "低库存阈值必须是非负整数");
+  const status = input.status === undefined || input.status === null
+    ? existing.status : String(input.status);
+  assert(["active", "scrapped", "lost"].includes(status), "资产状态只能是 active / scrapped / lost");
+
+  const code = input.code === undefined ? existing.code : textOrNull(input.code, 80);
+  if (code && code !== existing.code) {
+    const { data: dup } = await db.from("assets").select("id").eq("code", code).neq("id", id).maybeSingle();
+    if (dup) throw new HttpError(409, "CONFLICT", `资产编号 ${code} 已存在`);
+  }
+
+  const roomId = input.room_id === undefined ? existing.room_id : (input.room_id ? String(input.room_id) : null);
+  if (roomId && roomId !== existing.room_id) {
+    const { data: room } = await db.from("rooms").select("id").eq("id", roomId).is("deleted_at", null).maybeSingle();
+    if (!room) throw new HttpError(422, "BUSINESS_RULE", "房间不存在或已删除");
+  }
+  const ownerId = input.owner_id === undefined ? existing.owner_id : (input.owner_id ? String(input.owner_id) : null);
+  if (ownerId && ownerId !== existing.owner_id) {
+    const { data: owner } = await db.from("profiles").select("id").eq("id", ownerId).eq("is_active", true).maybeSingle();
+    if (!owner) throw new HttpError(422, "BUSINESS_RULE", "责任人不存在或账号已停用");
+  }
+
+  const { data: dist } = await db.from("room_assets").select("qty").eq("asset_id", id);
+  const distributed = (dist ?? []).reduce((sum: number, row: { qty?: number }) => sum + Number(row.qty ?? 0), 0);
+  if (quantity < distributed) {
+    throw new HttpError(422, "BUSINESS_RULE", `资产总量不能小于已分布数量 ${distributed}`);
+  }
+
+  const patch = {
+    code,
+    name,
+    category: input.category === undefined ? existing.category : textOrNull(input.category, 60),
+    spec: input.spec === undefined ? existing.spec : textOrNull(input.spec, 120),
+    unit_price: unitPrice,
+    quantity,
+    room_id: roomId,
+    owner_id: ownerId,
+    purchase_date: input.purchase_date === undefined ? existing.purchase_date : (input.purchase_date || null),
+    expiry_date: input.expiry_date === undefined ? existing.expiry_date : (input.expiry_date || null),
+    low_stock_threshold: threshold,
+    status,
+    note: input.note === undefined ? existing.note : textOrNull(input.note, 500),
+    updated_at: new Date().toISOString(),
+  };
+
+  const { data: asset, error } = await db.from("assets").update(patch).eq("id", id)
+    .select("id, code, name, quantity, unit_price, room_id, status").single();
+  if (error) throw new HttpError(400, "VALIDATION_FAILED", error.message);
+
+  return {
+    asset,
+    before: {
+      code: existing.code, name: existing.name, quantity: existing.quantity,
+      unit_price: existing.unit_price, room_id: existing.room_id,
+      owner_id: existing.owner_id, status: existing.status,
+    },
+    after: patch,
+  };
+}
+
 Deno.serve((req) =>
   handle(req, async (req, requestId) => {
     const { profile, db } = await requireUser(req, ["admin"]);
@@ -98,6 +175,19 @@ Deno.serve((req) =>
           entityId: asset.id, detail: { code: asset.code, name: asset.name }, ip: clientIp(req),
         });
         return ok({ asset }, requestId);
+      }
+
+      case "update": {
+        const id = String(body.asset_id ?? "");
+        assert(id, "缺少 asset_id");
+        const result = await updateAsset(db, id, body.asset ?? {});
+        await writeLog(db, {
+          actor: profile, action: "update", module: "asset", entity: "asset",
+          entityId: id,
+          detail: { before: result.before, after: result.after, changed: Object.keys(body.asset ?? {}) },
+          ip: clientIp(req),
+        });
+        return ok({ asset: result.asset }, requestId);
       }
 
       case "delete": {

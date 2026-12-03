@@ -404,6 +404,7 @@
           ["已分布", num(r.distributed_qty ?? r.quantity)], ["未分布", num(r.undistributed_qty ?? 0)],
           ["责任人", r.owner_name || "—"], ["购置日期", r.purchase_date || "—"],
           ["保质期", r.expiry_date || "—"], ["低库存预警", r.low_stock ? "是" : "否"],
+          ["状态", r.status === "scrapped" ? "已报废" : r.status === "lost" ? "已丢失" : "在用"], ["备注", r.note || "—"],
         ]),
         h("div", { class: "card-head", style: "padding:0 0 10px;border:0" }, h("h3", {}, "房间分布")),
         table([
@@ -413,6 +414,7 @@
         ], dists, { empty: "暂无房间分布" }),
         A.alert("借出会预占可用量；审批通过后扣减对应房间 qty，整借整还不支持部分归还。", "info")),
       [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "关闭"),
+       A.isAdmin() ? h("button", { class: "btn btn-primary", onclick: () => { A.closeModal(); editAsset(A, r); } }, "编辑资产") : null,
        A.isAdmin() ? h("button", { class: "btn btn-danger", onclick: () => { A.closeModal(); deleteAsset(A, r); } }, "删除资产") : null]);
   }
 
@@ -465,6 +467,72 @@
             toast("资产已新增并进入台账", "ok");
           } catch (e) { toast(A.humanError(e), "err"); }
         } }, "保存资产")],
+    });
+  }
+
+
+  function editAsset(A, r) {
+    const name = h("input", { class: "input", value: r.name || "", placeholder: "如 成人护理模型" });
+    const code = h("input", { class: "input", value: r.code || "", placeholder: "可空，如 ZC-2026-0013" });
+    const category = h("input", { class: "input", value: r.category || "", placeholder: "如 教学模型" });
+    const spec = h("input", { class: "input", value: r.spec || "", placeholder: "规格型号，可选" });
+    const price = h("input", { class: "input", type: "number", min: "0", step: "0.01", value: String(r.unit_price ?? 0) });
+    const qty = h("input", { class: "input", type: "number", min: "0", step: "1", value: String(r.quantity ?? 0) });
+    const room = h("select", { class: "select" }, selectOptions(A.store.rooms.map((x) => ({ value: x.id, label: `${x.code} ${x.name}` })), r.room_id || "", "暂不指定主要房间"));
+    const owner = h("select", { class: "select" }, selectOptions((A.store.users || []).filter((u) => u.is_active !== false).map((u) => ({ value: u.id, label: `${u.full_name}（${u.login_no}）` })), r.owner_id || "", "暂不指定责任人"));
+    const status = h("select", { class: "select" }, selectOptions([
+      { value: "active", label: "在用" }, { value: "scrapped", label: "已报废" }, { value: "lost", label: "已丢失" },
+    ], r.status || "active"));
+    const purchase = h("input", { class: "input", type: "date", value: r.purchase_date || "" });
+    const expiry = h("input", { class: "input", type: "date", value: r.expiry_date || "" });
+    const threshold = h("input", { class: "input", type: "number", min: "0", step: "1", value: String(r.low_stock_threshold ?? 0) });
+    const note = h("textarea", { class: "textarea", rows: "3", placeholder: "备注，可选" }, r.note || "");
+    A.modal({
+      title: `编辑资产 · ${r.name}`,
+      width: "760px",
+      body: h("div", { class: "stack" },
+        A.alert(`数量、单价、编号、位置、责任人、日期、状态和备注均可修改。当前已分布 ${num(r.distributed_qty ?? 0)} 件，总量不能低于已分布数量。`, "info"),
+        h("div", { class: "grid grid-2" }, field("品名", name), field("资产编号", code)),
+        h("div", { class: "grid grid-2" }, field("类型", category), field("规格型号", spec)),
+        h("div", { class: "grid grid-3" }, field("单价（元）", price), field("数量", qty), field("低库存阈值", threshold)),
+        h("div", { class: "grid grid-2" }, field("主要存放房间", room), field("责任人", owner)),
+        h("div", { class: "grid grid-3" }, field("状态", status), field("购置日期", purchase), field("保质期 / 保修到期", expiry)),
+        field("备注", note)),
+      footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "取消"),
+        h("button", { class: "btn btn-primary", onclick: async () => {
+          const payload = {
+            name: name.value.trim(), code: code.value.trim() || null,
+            category: category.value.trim() || null, spec: spec.value.trim() || null,
+            unit_price: Number(price.value || 0), quantity: Number(qty.value || 0),
+            room_id: room.value || null, owner_id: owner.value || null,
+            purchase_date: purchase.value || null, expiry_date: expiry.value || null,
+            low_stock_threshold: Number(threshold.value || 0),
+            status: status.value, note: note.value.trim() || null,
+          };
+          if (!payload.name) return toast("品名必填", "err");
+          if (!Number.isFinite(payload.unit_price) || payload.unit_price < 0) return toast("单价必须是非负数字", "err");
+          if (!Number.isInteger(payload.quantity) || payload.quantity < 0) return toast("数量必须是非负整数", "err");
+          if (payload.quantity < Number(r.distributed_qty || 0)) return toast(`数量不能小于已分布 ${r.distributed_qty} 件`, "err");
+          try {
+            if (A.demo) {
+              const target = A.store.assets.find((x) => x.id === r.id);
+              const roomRow = A.store.rooms.find((x) => x.id === payload.room_id);
+              const ownerRow = A.store.users.find((x) => x.id === payload.owner_id);
+              if (target) Object.assign(target, payload, {
+                total_price: payload.unit_price * payload.quantity,
+                room_name: roomRow?.name || null, owner_name: ownerRow?.full_name || null,
+                undistributed_qty: payload.quantity - Number(target.distributed_qty || 0),
+                low_stock: payload.quantity <= payload.low_stock_threshold,
+              });
+              A.demoLog("修改", "资产", `${payload.name} · 数量 ${payload.quantity}`);
+              A.closeModal(); A.render(); return toast("资产信息已修改", "ok");
+            }
+            await A.invoke("asset-admin", { action: "update", asset_id: r.id, asset: payload });
+            await A.hydrate();
+            A.closeModal(); A.render();
+            toast("资产信息已修改并保存", "ok");
+          } catch (e) { toast(A.humanError(e), "err"); }
+        } }, "保存修改")],
     });
   }
 
@@ -1182,9 +1250,10 @@
       page("出勤记录", "每节课保存为一条场次，学生明细永久留存；导出读取全部历史", [
         canUpload ? h("button", { class: "btn btn-ghost", onclick: () => grantModal(A) }, A.isAdmin() ? "上传白名单" : "查看授权") : null,
         h("button", { class: "btn btn-ghost", onclick: () => exportAttendanceAll(A) }, "导出全部历史"),
-        canUpload ? h("button", { class: "btn btn-primary", disabled: !roster.length || !ui.course.trim(), onclick: () => saveAttendance(A, roster) }, "保存本节课") : null,
+        canUpload ? h("button", { class: "btn btn-ghost", disabled: !roster.length, onclick: () => saveAllPresent(A, roster) }, "全部出勤并保存") : null,
+        canUpload ? h("button", { class: "btn btn-primary", disabled: !roster.length, onclick: () => saveAttendance(A, roster) }, "保存本节课") : null,
       ]),
-      A.alert("一节课 = 班级 + 课程 + 日期 + 节次，对应一条考勤场次；每个学生的状态是一条明细，全部永久保存在后台。", "info"),
+      A.alert("一节课 = 班级 + 课程 + 日期 + 节次，对应一条考勤场次；全部出勤也能直接保存，每个学生的状态是一条明细，全部永久保存在后台。", "info"),
       h("div", { class: "grid grid-4" },
         stat("应到", roster.length, "人", "本班学生"),
         stat("出勤率", `${pct}%`, "✓", `${attended} 人计入出勤`),
@@ -1193,11 +1262,11 @@
       h("div", { class: "card mt-16" },
         filterBar(A, [
           h("select", { class: "select", onchange: (e) => { ui.class = e.target.value; A.render(); } }, selectOptions(st.classes.map((c) => ({ value: c.id, label: c.name })), ui.class)),
-          h("input", { class: "input", list: "att-course", value: ui.course, onchange: (e) => { ui.course = e.target.value; A.render(); }, placeholder: "课程名称（必填）" }),
+          h("input", { class: "input", list: "att-course", value: ui.course, oninput: (e) => { ui.course = e.target.value; }, onchange: (e) => { ui.course = e.target.value; }, placeholder: "课程名称（必填）" }),
           h("datalist", { id: "att-course" }, [...new Set(st.schedules.map((s) => s.course_name))].map((c) => h("option", { value: c }))),
-          h("input", { class: "input", list: "att-period", style: "width:110px", value: ui.period, onchange: (e) => { ui.period = e.target.value.trim() || "全天"; A.render(); }, placeholder: "节次" }),
+          h("input", { class: "input", list: "att-period", style: "width:110px", value: ui.period, oninput: (e) => { ui.period = e.target.value.trim() || "全天"; }, onchange: (e) => { ui.period = e.target.value.trim() || "全天"; }, placeholder: "节次" }),
           h("datalist", { id: "att-period" }, ["1-2节", "3-4节", "5-6节", "7-8节", "晚自习", "全天"].map((p) => h("option", { value: p }))),
-          h("input", { class: "input", type: "date", value: ui.date, onchange: (e) => { ui.date = e.target.value; A.render(); } }),
+          h("input", { class: "input", type: "date", value: ui.date, oninput: (e) => { ui.date = e.target.value; }, onchange: (e) => { ui.date = e.target.value; } }),
           canUpload ? h("button", { class: "btn btn-sm btn-ghost", onclick: () => setAllAttendance(A, roster, "present") }, "全部出勤") : null,
           canUpload ? h("button", { class: "btn btn-sm btn-ghost", onclick: () => setAllAttendance(A, roster, "absent") }, "全部缺勤") : null,
           h("span", { class: "spacer" }),
@@ -1229,7 +1298,9 @@
           { title: "准假", align: "right", render: (r) => num(r.excused_count) },
           { title: "操作人", render: (r) => r.recorded_by_name || st.users.find((u) => u.id === r.recorded_by)?.full_name || "—" },
           { title: "保存时间", render: (r) => fmtDateTime(r.updated_at || r.first_recorded_at) },
-          { title: "", render: (r) => h("button", { class: "btn btn-sm btn-ghost", onclick: () => viewAttendanceSession(A, r) }, "查看") },
+          { title: "", render: (r) => h("div", { class: "flex" },
+            h("button", { class: "btn btn-sm btn-ghost", onclick: () => viewAttendanceSession(A, r) }, "查看"),
+            A.isAdmin() && !A.demo ? h("button", { class: "btn btn-sm btn-danger", onclick: () => deleteAttendanceSession(A, r) }, "删除") : null) },
         ], A.demo ? [{
           id: "demo-att", class_name: "2025级护理1班", course_name: "基础护理学", period: "1-2节",
           attend_date: "2026-12-02", total_count: 42, attendance_rate: 0.93, absent_count: 2,
@@ -1278,12 +1349,52 @@
     });
   }
 
+  function saveAllPresent(A, roster) {
+    if (!roster.length) return toast("该班暂无学生，请先创建学生账号", "err");
+    roster.forEach((r) => { r.status = "present"; r.note = ""; });
+    toast("已标记全部出勤，正在保存本节课");
+    saveAttendance(A, roster);
+  }
+
   function setAllAttendance(A, roster, status) {
     if (!roster.length) return toast("该班暂无学生", "err");
     if (status === "absent" && !confirm(`确认把本班 ${roster.length} 名学生全部标为缺勤？`)) return;
     roster.forEach((r) => { r.status = status; });
     document.querySelectorAll("[data-att-status]").forEach((el) => { el.value = status; });
     toast(status === "present" ? "已把本页全部学生设为出勤，记得保存" : "已把本页全部学生设为缺勤，记得保存", status === "present" ? "ok" : "warn");
+  }
+
+
+  function deleteAttendanceSession(A, row) {
+    confirm(A, `删除「${row.attend_date} · ${row.course_name} · ${row.period || "全天"}」整条场次？`,
+      `将同时删除该场次全部 ${num(row.total_count)} 条学生明细。删除后不可恢复，操作会记入日志。`, async () => {
+        try {
+          if (A.demo) {
+            A.attSessions = (A.attSessions || []).filter((x) => x.id !== row.id);
+            A.demoLog("删除", "出勤", `${row.course_name} ${row.attend_date}`);
+            A.render(); return toast("考勤场次已删除", "ok");
+          }
+          await A.invoke("attendance-delete", { session_id: row.id });
+          A.attSessionsLoaded = false;
+          await A.loadAttendanceSessions(true);
+          A.render();
+          toast("考勤场次及全部明细已删除", "ok");
+        } catch (e) { toast(A.humanError(e), "err"); }
+      }, "确认删除");
+  }
+
+  function deleteAttendanceRecord(A, detail) {
+    confirm(A, `删除 ${detail.student_name || detail.login_no || "该学生"} 的这条考勤明细？`,
+      "只删除这一名学生的本节状态，其他学生明细保留；删除后不可恢复。", async () => {
+        try {
+          await A.invoke("attendance-delete", { record_id: detail.id });
+          A.closeModal();
+          A.attSessionsLoaded = false;
+          await A.loadAttendanceSessions(true);
+          A.render();
+          toast("该条考勤明细已删除", "ok");
+        } catch (e) { toast(A.humanError(e), "err"); }
+      }, "确认删除");
   }
 
   function viewAttendanceSession(A, row) {
@@ -1332,7 +1443,8 @@
             { title: "状态", render: (r) => b(r.status) },
             { title: "备注", render: (r) => r.note || "—" },
             { title: "录入时间", render: (r) => fmtDateTime(r.created_at) },
-          ], rows, { empty: "该场次暂无学生明细" }));
+            A.isAdmin() ? { title: "", render: (r) => h("button", { class: "btn btn-sm btn-danger", onclick: () => deleteAttendanceRecord(A, r) }, "删除") } : null,
+          ].filter(Boolean), rows, { empty: "该场次暂无学生明细" }));
       });
   }
 

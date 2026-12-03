@@ -79,7 +79,7 @@ python3 -m http.server 8765
 │   ├── .env.example               # Edge secrets 模板
 │   └── functions/
 │       ├── _shared/               # http / auth / log / sheets 公共模块
-│       └── */index.ts             # 18 个 Edge Functions
+│       └── */index.ts             # 19 个 Edge Functions
 ├── web/                           # GitHub Pages 静态站
 │   ├── index.html                 # 登录壳 + 主应用 + CSP
 │   ├── 404.html                   # 深链接回退
@@ -184,13 +184,14 @@ window.APP_CONFIG = {
 | `admin-users` | bootstrap、建号、批量导入、改角色、启停、删除、重置密码 | 仅 admin；最后一个管理员不可移除；有业务记录的账号拒绝物理删除 |
 | `import-assets` | 资产表格导入、字段映射、错误行、导入报告 | admin/academic；分布写入失败补偿删除 |
 | `class-admin` | 班级新增、编辑、删除 | 仅 admin；名称唯一；有学生/课表/出勤关联时拒绝删除 |
-| `asset-admin` | 资产台账新增、删除 | 仅 admin；编号唯一；有借出记录拒绝删除；写日志 |
+| `asset-admin` | 资产台账新增、修改、删除 | 仅 admin；编号唯一；全字段可改；数量不得低于已分布；有借出记录拒绝删除；写日志 |
 | `schedule-import` | 课表导入、冲突入队 | 同学期/星期/时间/周次重叠；班级、教师、教室三类冲突 |
 | `schedule-conflict-review` | 冲突放行/驳回 | 仅 admin；冻结优先，冻结期不得放行 |
 | `schedule-change-review` | 调窜课两级审批 | academic → admin；通过后写 override 并更新课表 |
 | `asset-loan-decide` | 借出审批/驳回/归还 | 提交预占、通过扣减、整借整还、行锁防超借 |
 | `asset-repair-action` | 报修状态机、派单、转派、挂起、关联台账 | 合法状态迁移、SLA、处理留痕 |
 | `room-admin` | 房间新增、编辑、合并、删除、调拨审批 | 仅 admin 增改删；有资产禁止直接删除；调拨需审批 |
+| `attendance-delete` | 管理员删除考勤场次或单条明细 | 仅 admin；场次级联删除明细；写日志 |
 | `attendance-save` | 每节课考勤场次 + 学生明细 | 教师授课班级或白名单学生；班级+课程+节次必填；同场次覆盖、换节次新增 |
 | `leave-review` | 请假审批与出勤联动 | 通过后区间出勤统一改 `excused` |
 | `upload-grant` | 学生上传白名单授予/回收 | 仅 admin；范围限该生所在班 |
@@ -243,7 +244,7 @@ tsc --noEmit --noCheck --target es2022 --module esnext \
 - `009_fix_leave_notify_null.sql` 已在真实项目执行；学生提交请假、管理员收到待审批通知已通过线上验收
 - `010_role_permissions.sql` 已在真实项目执行；教师/教务/学生页面权限由管理员在系统内配置
 - 12 个 SQL 文件同时通过 PostgreSQL 语法解析（`pglast`）
-- 18 个 Edge Functions 与 4 个共享模块通过 TypeScript 语法解析（`tsc --noCheck`，非类型检查）
+- 19 个 Edge Functions 与 4 个共享模块通过 TypeScript 语法解析（`tsc --noCheck`，非类型检查）
 - 前端 4 个 JS 文件通过 `node --check`
 - Playwright 遍历管理员 15 个页面、教师 13 个页面、学生 5 个页面，无 console/page error
 - 关键交互已验证：借出审批、设置标题保存、权限矩阵弹窗、课表冲突特批、教师调窜课、学生差异化页面；管理员新增/删除房间与房内资产已线上验收
