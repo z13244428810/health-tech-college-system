@@ -364,7 +364,7 @@
       if (help) {
         if (network) {
           const link = document.getElementById("net-health");
-          if (link) link.href = `${CFG.SUPABASE_URL}/auth/v1/health`;
+          if (link) link.href = `${CFG.SUPABASE_URL}/auth/v1/health?apikey=${encodeURIComponent(CFG.SUPABASE_ANON_KEY)}`;
           help.classList.add("show");
         } else {
           help.classList.remove("show");
