@@ -23,7 +23,7 @@
     admin: ["dashboard", "assets", "rooms", "loans", "repairs", "schedule", "changes", "attendance", "leave", "tasks", "users", "stats", "logs", "notifications", "settings"],
     academic: ["dashboard", "assets", "rooms", "loans", "repairs", "schedule", "changes", "attendance", "leave", "tasks", "stats", "logs", "notifications"],
     teacher: ["dashboard", "assets", "rooms", "loans", "repairs", "schedule", "changes", "attendance", "leave", "tasks", "stats", "notifications"],
-    counselor: ["dashboard", "leave", "attendance", "notifications"],
+    counselor: ["dashboard", "leave", "attendance", "loans", "notifications"],
     student: ["dashboard", "schedule", "attendance", "leave", "loans", "notifications"],
   };
 
