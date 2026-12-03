@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b2f33" />
+  <meta name="description" content="健康科技学院综合管理系统：资产耗材台账、房间、借出报修、课表、调窜课、出勤、请假、任务与统计。" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' https://cdn.jsdelivr.net; script-src 'self' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://cdn.jsdelivr.net; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self';" />
+  <title>健康科技学院 · 综合管理系统</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230f766e'/%3E%3Cpath d='M32 14v36M14 32h36' stroke='white' stroke-width='9'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="assets/app.css" />
+</head>
+<body>
+  <!-- 登录壳：前端轻量门禁；真正的权限由 Supabase RLS + Edge Functions 兜底 -->
+  <div class="login-shell" id="login-shell">
+    <section class="login-art">
+      <div class="login-brand">
+        <div class="logo-mark">康</div>
+        <div>
+          <b data-brand-title>健康科技学院</b>
+          <small data-brand-sub>综合管理系统</small>
+        </div>
+      </div>
+      <div class="login-copy">
+        <h1>把教学运行与<br />资产台账，收进一个工作台。</h1>
+        <p>管理员、教务、教师、学生四端一体。权限按角色与数据范围收敛，敏感操作全程留痕。</p>
+        <div class="login-points">
+          <div><b>4</b><span>角色工作台</span></div>
+          <div><b>16</b><span>Edge Functions</span></div>
+          <div><b>100%</b><span>RLS 兜底</span></div>
+          <div><b>6 个月</b><span>审计留存</span></div>
+        </div>
+      </div>
+      <div class="small" style="opacity:.45;position:relative;z-index:2">长春健康职业学院 · 健康科技学院</div>
+    </section>
+
+    <section class="login-card-wrap">
+      <div class="login-card">
+        <h2>登录系统</h2>
+        <p class="sub">使用工号 / 学号与密码进入。首次登录需修改初始密码。</p>
+
+        <form id="login-form" autocomplete="on">
+          <div class="login-error" id="login-error" role="alert"></div>
+          <div class="field">
+            <label for="login-no">工号 / 学号</label>
+            <input class="input" id="login-no" name="login_no" placeholder="如 A0001 / T2026001 / S2025001" autocomplete="username" />
+          </div>
+          <div class="field">
+            <label for="login-pwd">密码</label>
+            <input class="input" id="login-pwd" name="password" type="password" placeholder="请输入密码" autocomplete="current-password" />
+          </div>
+          <button class="btn btn-primary btn-block" type="submit">登录</button>
+        </form>
+
+        <div class="demo-box" id="demo-login">
+          <p>演示模式 · 一键进入四类角色（密码 demo123）</p>
+          <div class="demo-btns">
+            <button class="demo-btn" data-demo-uid="u-admin" type="button"><b>管理员 · 姜阳</b>全量权限 / 审批 / 授权</button>
+            <button class="demo-btn" data-demo-uid="u-academic" type="button"><b>教务 · 李文静</b>教学域 / 两级审批第一级</button>
+            <button class="demo-btn" data-demo-uid="u-teacher" type="button"><b>教师 · 王雅琴</b>本人任务 / 授课 / 申请</button>
+            <button class="demo-btn" data-demo-uid="u-student" type="button"><b>学生 · 陈思远</b>本班课表 / 出勤 / 请假</button>
+          </div>
+        </div>
+
+        <div class="login-foot">登录即表示同意学院数据使用与审计规范<br />技术支持：健康科技学院 · 教学秘书办公室</div>
+      </div>
+    </section>
+  </div>
+
+  <!-- 主应用 -->
+  <div class="app-shell hidden" id="app-shell">
+    <aside class="sidebar" id="sidebar">
+      <div class="side-brand">
+        <div class="logo-mark">康</div>
+        <div>
+          <b data-brand-title>健康科技学院</b>
+          <span data-brand-sub>综合管理系统</span>
+        </div>
+      </div>
+      <nav class="side-nav" id="nav" aria-label="主导航"></nav>
+      <div class="side-foot">
+        <div class="side-user">
+          <div class="avatar" id="side-avatar">姜阳</div>
+          <div style="min-width:0">
+            <b id="side-name">—</b>
+            <span id="side-role">—</span>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <div class="main">
+      <header class="topbar">
+        <button class="icon-btn menu-btn" id="menu-btn" aria-label="打开导航">☰</button>
+        <div>
+          <h2 id="top-title">工作台</h2>
+          <div class="crumb" id="top-sub">今日概览与待办</div>
+        </div>
+        <div class="top-actions">
+          <span class="small muted hide-sm" id="today"></span>
+          <span id="top-role"></span>
+          <button class="icon-btn" id="notify-btn" aria-label="站内信">✉<span class="dot hidden"></span></button>
+          <button class="btn btn-ghost btn-sm" id="logout-btn">退出</button>
+        </div>
+      </header>
+      <main class="content" id="view"></main>
+    </div>
+  </div>
+
+  <div id="modal-root"></div>
+  <div id="toast-root" class="toast-root" aria-live="polite"></div>
+
+  <script src="assets/config.js"></script>
+  <script src="assets/mock.js"></script>
+  <script src="assets/app.js"></script>
+  <script src="assets/views.js"></script>
+</body>
+</html>

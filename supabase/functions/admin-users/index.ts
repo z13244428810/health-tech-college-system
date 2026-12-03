@@ -1,0 +1,221 @@
+// supabase/functions/admin-users/index.ts
+// 管理员账号管理：创建、批量导入、改角色、启停、重置密码、首次 bootstrap。
+// 部署：supabase functions deploy admin-users
+
+import { handle, readJson, assert, ok, HttpError, clientIp } from "../_shared/http.ts";
+import {
+  requireUser,
+  assertActor,
+  assertNoAdmin,
+  serviceClient,
+  type AppRole,
+  type Profile,
+} from "../_shared/auth.ts";
+import { writeLog } from "../_shared/log.ts";
+
+interface UserInput {
+  login_no?: string;
+  full_name?: string;
+  role?: AppRole;
+  class_id?: string | null;
+  phone?: string;
+}
+
+const ROLES: AppRole[] = ["admin", "academic", "teacher", "student"];
+const MAX_BATCH = 500;
+
+function emailFor(loginNo: string): string {
+  const domain = Deno.env.get("AUTH_EMAIL_DOMAIN") ?? "health.local";
+  return `${loginNo.trim().toLowerCase()}@${domain}`;
+}
+
+function tempPassword(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(12));
+  const base = btoa(String.fromCharCode(...bytes)).replace(/[+/=]/g, "x");
+  // 保证包含大小写、数字与符号，满足常见密码策略
+  return `Hk${base.slice(0, 8)}!${base.slice(8, 14)}9`;
+}
+
+function normalizeLoginNo(value: unknown): string {
+  const v = typeof value === "string" ? value.trim() : "";
+  assert(/^[A-Za-z0-9_-]{3,32}$/.test(v), "工号/学号需为 3-32 位字母、数字、下划线或短横线");
+  return v;
+}
+
+function normalizeRole(value: unknown): AppRole {
+  const role = value as AppRole;
+  assert(ROLES.includes(role), "角色只能是 admin/academic/teacher/student");
+  return role;
+}
+
+async function createOne(
+  db: ReturnType<typeof serviceClient>,
+  input: UserInput,
+): Promise<{ login_no: string; user_id: string; temp_password: string }> {
+  const loginNo = normalizeLoginNo(input.login_no);
+  const fullName = typeof input.full_name === "string" ? input.full_name.trim() : "";
+  assert(fullName.length >= 2 && fullName.length <= 40, "姓名需为 2-40 字");
+  const role = normalizeRole(input.role ?? "student");
+  if (role === "student") assert(input.class_id, "学生账号必须指定班级");
+
+  const { data: existing } = await db.from("profiles").select("id").eq("login_no", loginNo).maybeSingle();
+  if (existing) throw new HttpError(409, "CONFLICT", `工号/学号 ${loginNo} 已存在`);
+
+  const password = tempPassword();
+  const { data, error } = await db.auth.admin.createUser({
+    email: emailFor(loginNo),
+    password,
+    email_confirm: true,
+    user_metadata: { login_no: loginNo, full_name: fullName, role },
+    app_metadata: { role },
+  });
+  if (error || !data.user) throw new HttpError(400, "VALIDATION_FAILED", error?.message ?? "创建账号失败");
+
+  const { error: profileError } = await db.from("profiles").insert({
+    id: data.user.id,
+    login_no: loginNo,
+    full_name: fullName,
+    role,
+    class_id: input.class_id ?? null,
+    phone: input.phone ?? null,
+    email: emailFor(loginNo),
+    is_active: true,
+    must_change_password: true,
+  });
+
+  if (profileError) {
+    // 回滚 Auth 用户，避免"有账号无身份"
+    await db.auth.admin.deleteUser(data.user.id).catch(() => {});
+    throw new HttpError(400, "VALIDATION_FAILED", `身份写入失败：${profileError.message}`);
+  }
+
+  return { login_no: loginNo, user_id: data.user.id, temp_password: password };
+}
+
+Deno.serve((req) =>
+  handle(req, async (req, requestId) => {
+    const body = await readJson<Record<string, unknown>>(req);
+    const action = String(body.action ?? "");
+
+    // 首次部署：系统无 admin 时才允许，不需要 JWT
+    if (action === "bootstrap") {
+      const expected = Deno.env.get("BOOTSTRAP_SECRET");
+      if (!expected || body.bootstrap_secret !== expected) {
+        throw new HttpError(401, "UNAUTHENTICATED", "bootstrap 口令无效");
+      }
+      const db = serviceClient();
+      await assertNoAdmin(db);
+      const user = body.user as UserInput;
+      const created = await createOne(db, { ...user, role: "admin" });
+      await writeLog(db, {
+        actor: { id: created.user_id, full_name: user.full_name ?? "管理员", role: "admin" } as Profile,
+        action: "bootstrap",
+        module: "system",
+        entity: "profile",
+        entityId: created.user_id,
+        detail: { login_no: created.login_no },
+      });
+      return ok({ user: created }, requestId);
+    }
+
+    const { profile, db } = await requireUser(req, ["admin"]);
+    assertActor(body.actor_uid, profile);
+
+    switch (action) {
+      case "create": {
+        const created = await createOne(db, (body.user ?? {}) as UserInput);
+        await writeLog(db, {
+          actor: profile, action: "create", module: "user", entity: "profile",
+          entityId: created.user_id, detail: { login_no: created.login_no }, ip: clientIp(req),
+        });
+        return ok({ user: created }, requestId);
+      }
+
+      case "batch": {
+        const rows = Array.isArray(body.rows) ? body.rows as UserInput[] : [];
+        assert(rows.length > 0 && rows.length <= MAX_BATCH, `单批需为 1-${MAX_BATCH} 行`);
+        const errors: Array<{ row_no: number; login_no?: string; error: string }> = [];
+        const created: Array<{ login_no: string; user_id: string; temp_password: string }> = [];
+
+        for (let i = 0; i < rows.length; i++) {
+          try {
+            created.push(await createOne(db, rows[i]));
+          } catch (err) {
+            errors.push({
+              row_no: i + 1,
+              login_no: rows[i]?.login_no,
+              error: err instanceof Error ? err.message : "未知错误",
+            });
+          }
+        }
+
+        await writeLog(db, {
+          actor: profile, action: "import", module: "user", entity: "profile",
+          detail: { total: rows.length, success: created.length, failed: errors.length },
+          ip: clientIp(req),
+        });
+        return ok({ total: rows.length, success: created.length, failed: errors.length, created, errors }, requestId);
+      }
+
+      case "update_role": {
+        const userId = String(body.user_id ?? "");
+        assert(userId, "缺少 user_id");
+        const role = normalizeRole(body.role);
+        if (role === "student") assert(body.class_id, "学生账号必须指定班级");
+        const { data: target } = await db.from("profiles")
+          .select("role")
+          .eq("id", userId)
+          .maybeSingle();
+        if (!target) throw new HttpError(404, "NOT_FOUND", "用户不存在");
+        if (role !== "admin" && target.role === "admin") {
+          const { count } = await db.from("profiles").select("id", { head: true, count: "exact" })
+            .eq("role", "admin").eq("is_active", true);
+          assert((count ?? 0) > 1, "不能移除最后一个管理员", "BUSINESS_RULE", 422);
+        }
+        const { error } = await db.from("profiles").update({
+          role,
+          class_id: body.class_id ?? null,
+        }).eq("id", userId);
+        if (error) throw new HttpError(400, "VALIDATION_FAILED", error.message);
+        await writeLog(db, {
+          actor: profile, action: "update_role", module: "user", entity: "profile",
+          entityId: userId, detail: { role, class_id: body.class_id ?? null }, ip: clientIp(req),
+        });
+        return ok({ user_id: userId, role }, requestId);
+      }
+
+      case "set_active": {
+        const userId = String(body.user_id ?? "");
+        const active = Boolean(body.is_active);
+        assert(userId, "缺少 user_id");
+        if (!active && userId === profile.id) throw new HttpError(422, "BUSINESS_RULE", "不能停用自己");
+        const { error } = await db.from("profiles").update({ is_active: active }).eq("id", userId);
+        if (error) throw new HttpError(400, "VALIDATION_FAILED", error.message);
+        // 同步 Auth 侧封禁
+        await db.auth.admin.updateUserById(userId, { ban_duration: active ? "none" : "876000h" });
+        await writeLog(db, {
+          actor: profile, action: active ? "activate" : "deactivate", module: "user",
+          entity: "profile", entityId: userId, ip: clientIp(req),
+        });
+        return ok({ user_id: userId, is_active: active }, requestId);
+      }
+
+      case "reset_password": {
+        const userId = String(body.user_id ?? "");
+        assert(userId, "缺少 user_id");
+        const password = tempPassword();
+        const { error } = await db.auth.admin.updateUserById(userId, { password });
+        if (error) throw new HttpError(400, "VALIDATION_FAILED", error.message);
+        await db.from("profiles").update({ must_change_password: true }).eq("id", userId);
+        await writeLog(db, {
+          actor: profile, action: "reset_password", module: "user", entity: "profile",
+          entityId: userId, ip: clientIp(req),
+        });
+        return ok({ user_id: userId, temp_password: password }, requestId);
+      }
+
+      default:
+        throw new HttpError(400, "VALIDATION_FAILED", `未知 action：${action}`);
+    }
+  })
+);

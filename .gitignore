@@ -1,0 +1,10 @@
+.env
+supabase/.env
+.env.local
+web/assets/config.local.js
+node_modules/
+.DS_Store
+Thumbs.db
+*.log
+.supabase/
+.tmp-tool-results/

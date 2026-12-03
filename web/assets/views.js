@@ -1,0 +1,1470 @@
+/* 页面视图层：纯函数渲染，数据来自 App.store（演示 mock 或 Supabase hydrate） */
+(function () {
+  "use strict";
+  const A = window.App;
+  const h = (...args) => window.App.h(...args);
+  const b = (s, t) => window.App.badge(s, t);
+  const money = (v) => A.money(v);
+  const fmtDate = (v) => A.fmtDate(v);
+  const fmtDateTime = (v) => A.fmtDateTime(v);
+  const stat = (...args) => A.stat(...args);
+  const card = (...args) => A.card(...args);
+  const table = (...args) => A.table(...args);
+  const page = (...args) => A.page(...args);
+  const toast = (...args) => A.toast(...args);
+
+  /* ---------------- 小工具 ---------------- */
+  function csvEscape(v) {
+    const s = String(v ?? "");
+    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  }
+  function downloadCsv(filename, header, rows) {
+    const content = [header.map(csvEscape).join(",")]
+      .concat(rows.map((r) => r.map(csvEscape).join(","))).join("\n");
+    const blob = new Blob(["\ufeff" + content], { type: "text/csv;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+  function parseCsv(text) {
+    const out = [];
+    let row = [], cell = "", q = false;
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      if (q) {
+        if (c === '"' && text[i + 1] === '"') { cell += '"'; i++; }
+        else if (c === '"') q = false;
+        else cell += c;
+      } else if (c === '"') q = true;
+      else if (c === ",") { row.push(cell); cell = ""; }
+      else if (c === "\n") { row.push(cell); out.push(row); row = []; cell = ""; }
+      else if (c !== "\r") cell += c;
+    }
+    if (cell.length || row.length) { row.push(cell); out.push(row); }
+    return out.filter((r) => r.some((c) => String(c).trim() !== ""));
+  }
+  function selectOptions(values, current, placeholder) {
+    const opts = [];
+    if (placeholder) opts.push(h("option", { value: "" }, placeholder));
+    values.forEach((v) => {
+      const value = typeof v === "string" ? v : v.value;
+      const label = typeof v === "string" ? v : v.label;
+      opts.push(h("option", { value, selected: String(value) === String(current) }, label));
+    });
+    return opts;
+  }
+  function field(label, control, hint) {
+    return h("div", { class: "field" }, h("label", {}, label), control, hint ? h("div", { class: "small muted" }, hint) : null);
+  }
+  function detailGrid(items) {
+    return h("div", { class: "detail-grid" }, items.map(([k, v]) => h("div", {}, h("label", {}, k), h("b", {}, v ?? "—"))));
+  }
+  function confirm(A, title, text, onOk, okText = "确认") {
+    A.modal({
+      title,
+      body: A.alert(text, "warn"),
+      footer: [
+        h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "取消"),
+        h("button", { class: "btn btn-primary", onclick: () => { A.closeModal(); onOk(); } }, okText),
+      ],
+    });
+  }
+  function openDetail(A, title, body, footer) {
+    A.modal({ title, body, footer, width: "760px" });
+  }
+  function filterBar(A, children) {
+    return A.toolbar(children);
+  }
+
+  function ROLE_NAME(r) { return { admin: "管理员", academic: "教务", teacher: "教师", student: "学生" }[r] || r; }
+  function relTime(v) { return A.relTime(v); }
+  function num(v) { return A.num(v); }
+  function todayCoursesForTeacher(st, p) {
+    const wd = new Date().getDay() === 0 ? 7 : new Date().getDay();
+    return st.schedules.filter((s) => s.teacher_id === p.id && Number(s.weekday) === wd);
+  }
+
+  /* ---------------- 工作台（行政 / 教师） ---------------- */
+  A.views.dashboard = function (A) {
+    const st = A.store;
+    const p = A.profile;
+    if (A.isStudent()) return studentDashboard(A);
+    const hour = new Date().getHours();
+    const greet = hour < 11 ? "早上好" : hour < 14 ? "中午好" : hour < 18 ? "下午好" : "晚上好";
+    const pendingLoans = st.loans.filter((x) => x.status === "pending").length;
+    const pendingRepairs = st.repairs.filter((x) => x.status === "submitted").length;
+    const pendingChanges = st.changes.filter((x) => x.status === "pending_admin" || x.status === "pending_academic").length;
+    const myTasks = st.tasks.filter((x) => x.assignee_id === p.id);
+    const overdue = myTasks.filter((x) => x.effective_status === "overdue").length;
+    const myOpen = myTasks.filter((x) => x.effective_status !== "completed").length;
+    const isStaff = A.isAdmin() || A.isAcademic();
+    const unread = A.visibleNotifications().filter((x) => !x.read_at).length;
+    const totalQty = st.assets.reduce((s, x) => s + Number(x.quantity || 0), 0);
+    const totalVal = st.assets.reduce((s, x) => s + Number(x.total_price || 0), 0);
+    const lowStock = st.assets.filter((x) => x.low_stock).length;
+    const today = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"][new Date().getDay()];
+
+    const hero = h("div", { class: "hero" },
+      h("div", { class: "hero-actions" },
+        A.isAdmin() ? h("button", { class: "btn btn-ghost btn-sm", onclick: () => A.go("assets") }, "导入台账") : null,
+        A.isTeacher() ? h("button", { class: "btn btn-ghost btn-sm", onclick: () => A.go("changes") }, "申请调窜课") : null,
+        A.isStudent() ? h("button", { class: "btn btn-ghost btn-sm", onclick: () => A.go("schedule") }, "查看课表") : null),
+      h("p", { class: "small", style: "opacity:.6" }, `${fmtDate(new Date())} · ${today} · ${ROLE_NAME(p.role)}视角`),
+      h("h2", {}, `${greet}，${p.full_name}`),
+      h("p", {}, A.isAdmin() ? "今天有 " + (pendingLoans + pendingRepairs + pendingChanges) + " 项审批待处理，建议先处理紧急报修与逾期借出。" : A.isTeacher() ? "您有 " + myTasks.filter((x) => x.effective_status !== "completed").length + " 项任务在办，注意临近截止提醒。" : "欢迎回来，可查看本周课表、出勤与请假状态。"),
+      h("div", { class: "hero-meta" },
+        isStaff ? h("div", {}, h("b", {}, num(totalQty)), h("span", {}, "资产总数量")) : h("div", {}, h("b", {}, myOpen), h("span", {}, "在办任务")),
+        isStaff ? h("div", {}, h("b", {}, money(totalVal)), h("span", {}, "台账总价值")) : h("div", {}, h("b", {}, overdue), h("span", {}, "已逾期")),
+        isStaff ? h("div", {}, h("b", {}, unread), h("span", {}, "未读站内信")) : h("div", {}, h("b", {}, todayCoursesForTeacher(st, p).length), h("span", {}, "今日课程")),
+        isStaff ? h("div", {}, h("b", {}, st.rooms.length + " 间"), h("span", {}, "房间在管")) : h("div", {}, h("b", {}, unread), h("span", {}, "未读站内信")),
+      ));
+
+    const stats = h("div", { class: "grid grid-4 mt-16" },
+      isStaff
+        ? stat("待审批事项", pendingLoans + pendingRepairs + pendingChanges, "✓", "借出 / 报修 / 调窜课", "warn")
+        : stat("我的在办任务", myOpen, "▣", overdue ? `${overdue} 项已逾期` : "暂无逾期", overdue ? "danger" : ""),
+      isStaff
+        ? stat("逾期借出", st.loans.filter((x) => x.status === "overdue").length, "!", "需提醒归还，不设罚则", "danger")
+        : stat("已逾期任务", overdue, "!", "需尽快回填完成状态", overdue ? "danger" : ""),
+      stat("低库存预警", lowStock, "▤", "低于安全库存的品项", "info"),
+      isStaff
+        ? stat("我的在办任务", myOpen, "▣", overdue ? `${overdue} 项已逾期` : "暂无逾期", overdue ? "danger" : "")
+        : stat("未读站内信", unread, "✉", "审批与提醒", "info"));
+
+    const todoItems = [];
+    if (isStaff) {
+      todoItems.push(
+        ...st.loans.filter((x) => x.status === "pending").slice(0, 2).map((x) =>
+          h("div", { class: "todo" }, h("span", { class: "t-dot" }),
+            h("div", { class: "t-body" }, h("b", {}, `借出待审批 · ${x.loan_no}`), h("span", {}, `${x.applicant_name} · ${x.room_name} · ${x.total_qty} 件`)),
+            h("span", { class: "t-time" }, relTime(x.borrow_at)),
+            h("button", { class: "btn btn-sm btn-ghost", onclick: () => A.go("loans") }, "处理"))),
+        ...st.repairs.filter((x) => x.status === "submitted").slice(0, 2).map((x) =>
+          h("div", { class: "todo" }, h("span", { class: "t-dot red" }),
+            h("div", { class: "t-body" }, h("b", {}, `报修待受理 · ${x.item_name}`), h("span", {}, `${x.room_name} · ${x.urgency === "urgent" ? "紧急" : "普通"} · ${x.reporter_name}`)),
+            h("span", { class: "t-time" }, relTime(x.sla_due_at)),
+            h("button", { class: "btn btn-sm btn-ghost", onclick: () => A.go("repairs") }, "处理"))),
+        ...st.changes.filter((x) => x.status === "pending_admin").slice(0, 1).map((x) =>
+          h("div", { class: "todo" }, h("span", { class: "t-dot blue" }),
+            h("div", { class: "t-body" }, h("b", {}, `调窜课待终审 · ${x.course_name}`), h("span", {}, `${x.teacher_name} · ${x.class_name} · ${x.target_date}`)),
+            h("span", { class: "t-time" }, "已冻结"),
+            h("button", { class: "btn btn-sm btn-ghost", onclick: () => A.go("changes") }, "处理"))),
+        ...myTasks.filter((x) => x.effective_status === "overdue").slice(0, 2).map((x) =>
+          h("div", { class: "todo" }, h("span", { class: "t-dot red" }),
+            h("div", { class: "t-body" }, h("b", {}, `任务逾期 · ${x.title}`), h("span", {}, `${x.priority === "urgent" ? "紧急" : "普通"} · 截止 ${fmtDate(x.due_at)}`)),
+            h("span", { class: "t-time" }, relTime(x.due_at)),
+            h("button", { class: "btn btn-sm btn-ghost", onclick: () => A.go("tasks") }, "查看")))
+      );
+    } else {
+      todoItems.push(
+        ...myTasks.filter((x) => x.effective_status !== "completed").slice(0, 3).map((x) =>
+          h("div", { class: "todo" }, h("span", { class: "t-dot" }),
+            h("div", { class: "t-body" }, h("b", {}, x.title), h("span", {}, `截止 ${fmtDate(x.due_at)} · ${x.priority === "urgent" ? "紧急" : "普通"}`)),
+            h("span", { class: "t-time" }, relTime(x.due_at)),
+            h("button", { class: "btn btn-sm btn-ghost", onclick: () => A.go("tasks") }, "查看"))),
+        ...st.loans.filter((x) => x.applicant_id === p.id && x.status === "pending").slice(0, 2).map((x) =>
+          h("div", { class: "todo" }, h("span", { class: "t-dot blue" }),
+            h("div", { class: "t-body" }, h("b", {}, `借出待审批 · ${x.loan_no}`), h("span", {}, `${x.room_name} · ${x.total_qty} 件`)),
+            h("span", { class: "t-time" }, relTime(x.borrow_at)),
+            h("button", { class: "btn btn-sm btn-ghost", onclick: () => A.go("loans") }, "查看")))
+      );
+    }
+    const todoCard = card("待办与提醒", todoItems.length ? h("div", { class: "todo-list" }, todoItems) : A.empty("今日没有待办，保持节奏"), {
+      tight: true,
+      actions: [h("button", { class: "btn btn-sm btn-ghost", onclick: () => A.go("notifications") }, "全部站内信")],
+    });
+
+    const weekBars = [
+      ["资产台账", 78], ["出勤记录", 92], ["课表", 61], ["报修", 44], ["任务", 35],
+    ].map(([label, v]) => h("div", { class: "bar-row" },
+      h("span", {}, label),
+      h("div", { class: "bar-track" }, h("div", { class: "bar-fill", style: `width:${v}%` })),
+      h("span", { class: "num" }, v + "%")));
+
+    const quick = card("本周信息处理", h("div", { class: "bars" }, weekBars), {
+      sub: "按模块统计导出与操作占比（演示）",
+    });
+
+    const roomsCard = card("房间资产分布", h("div", { class: "stack" },
+      st.rooms.slice(0, 4).map((r) => h("div", {},
+        h("div", { class: "flex-between small" }, h("b", {}, `${r.code} ${r.name}`), h("span", { class: "muted" }, `${r.total_qty} 件 · ${money(r.total_value)}`)),
+        h("div", { class: "bar-track mt-8" }, h("div", { class: "bar-fill", style: `width:${Math.min(100, Math.round((r.total_qty / 220) * 100))}%` }))))),
+    { actions: [h("button", { class: "btn btn-sm btn-ghost", onclick: () => A.go("rooms") }, "房间视图")] });
+
+    return h("div", {}, hero, stats, h("div", { class: "grid grid-2 mt-16", style: "grid-template-columns:1.35fr .65fr" }, todoCard, quick), h("div", { class: "mt-16" }, roomsCard));
+  };
+
+  function studentDashboard(A) {
+    const st = A.store;
+    const p = A.profile;
+    const cls = st.classes.find((c) => c.id === p.class_id);
+    const wd = new Date().getDay() === 0 ? 7 : new Date().getDay();
+    const todayCourses = st.schedules.filter((s) => s.class_id === p.class_id && Number(s.weekday) === wd);
+    const leaves = (st.leaves || []).filter((x) => x.student_id === p.id || x.student_name === p.full_name);
+    const unread = A.visibleNotifications().filter((n) => !n.read_at).length;
+    const pendLeave = leaves.filter((x) => x.status === "pending").length;
+
+    const hero = h("div", { class: "hero" },
+      h("div", { class: "hero-actions" }, h("button", { class: "btn btn-ghost btn-sm", onclick: () => A.go("schedule") }, "查看课表")),
+      h("p", { class: "small", style: "opacity:.6" }, `${fmtDate(new Date())} · ${["周日", "周一", "周二", "周三", "周四", "周五", "周六"][new Date().getDay()]} · 学生视角`),
+      h("h2", {}, `你好，${p.full_name}`),
+      h("p", {}, `今天有 ${todayCourses.length} 门课。请假需提交审批，通过后出勤自动记为准假。`),
+      h("div", { class: "hero-meta" },
+        h("div", {}, h("b", {}, cls?.name || "—"), h("span", {}, "所属班级")),
+        h("div", {}, h("b", {}, todayCourses.length), h("span", {}, "今日课程")),
+        h("div", {}, h("b", {}, pendLeave), h("span", {}, "待审批请假")),
+        h("div", {}, h("b", {}, unread), h("span", {}, "未读站内信"))));
+
+    const stats = h("div", { class: "grid grid-4 mt-16" },
+      stat("本月出勤率", "96.2%", "◔", "较上月 +1.4%"),
+      stat("今日课程", todayCourses.length, "▤", "按班级课表"),
+      stat("待审批请假", pendLeave, "✓", "通过后联动准假", pendLeave ? "warn" : ""),
+      stat("未读站内信", unread, "✉", "审批与提醒", "info"));
+
+    const todayBody = todayCourses.length
+      ? h("div", { class: "todo-list" }, todayCourses.map((s) => h("div", { class: "todo" },
+        h("span", { class: "t-dot blue" }),
+        h("div", { class: "t-body" }, h("b", {}, s.course_name), h("span", {}, `${s.teacher_name || ""} · ${s.room_text || ""}`)),
+        h("span", { class: "t-time" }, `${s.start_time}-${s.end_time}`))))
+      : A.empty("今天没有课，注意查看调窜课通知");
+    const todayCard = card("今日课程", todayBody, {
+      tight: true,
+      actions: [h("button", { class: "btn btn-sm btn-ghost", onclick: () => A.go("schedule") }, "本周课表")],
+    });
+
+    const leaveBody = leaves.length
+      ? h("div", { class: "todo-list" }, leaves.map((x) => h("div", { class: "todo" },
+        h("span", { class: "t-dot " + (x.status === "pending" ? "" : "blue") }),
+        h("div", { class: "t-body" }, h("b", {}, `${x.start_date} 至 ${x.end_date}`), h("span", {}, x.reason)),
+        b(x.status))))
+      : A.empty("暂无请假记录");
+    const leaveCard = card("我的请假", leaveBody, {
+      tight: true,
+      actions: [h("button", { class: "btn btn-sm btn-ghost", onclick: () => A.go("leave") }, "提交请假")],
+    });
+
+    const noticeBody = A.visibleNotifications().slice(0, 3).map((n) => h("div", { class: "todo" },
+      h("span", { class: "t-dot " + (n.category === "repair" ? "red" : n.category === "schedule" ? "blue" : "") }),
+      h("div", { class: "t-body" }, h("b", {}, n.title), h("span", {}, n.body)),
+      h("span", { class: "t-time" }, fmtDateTime(n.created_at))));
+    const noticeCard = card("最新站内信", noticeBody, {
+      tight: true,
+      actions: [h("button", { class: "btn btn-sm btn-ghost", onclick: () => A.go("notifications") }, "全部")],
+    });
+
+    return h("div", {}, hero, stats,
+      h("div", { class: "grid grid-2 mt-16", style: "grid-template-columns:1.2fr .8fr" }, todayCard, h("div", { class: "stack" }, leaveCard, noticeCard)));
+  }
+
+
+  /* ---------------- 资产台账 ---------------- */
+  A.views.assets = function (A) {
+    const st = A.store;
+    A.ui.assets = A.ui.assets || { q: "", room: "", category: "" };
+    const ui = A.ui.assets;
+    const categories = [...new Set(st.assets.map((x) => x.category).filter(Boolean))];
+    let rows = st.assets.filter((x) => {
+      if (ui.q && !(`${x.name} ${x.code || ""} ${x.spec || ""}`.toLowerCase().includes(ui.q.toLowerCase()))) return false;
+      if (ui.room && x.room_id !== ui.room && !(x.distributions || []).some((d) => d.room_id === ui.room)) return false;
+      if (ui.category && x.category !== ui.category) return false;
+      return true;
+    });
+    const totals = {
+      sku: rows.length,
+      qty: rows.reduce((s, x) => s + Number(x.quantity || 0), 0),
+      value: rows.reduce((s, x) => s + Number(x.total_price || 0), 0),
+      low: rows.filter((x) => x.low_stock).length,
+    };
+    const rightActions = [
+      h("button", { class: "btn btn-ghost", onclick: () => downloadCsv("资产台账模板.csv", ["品名", "类型", "单价", "数量", "资产编号", "存放位置", "责任人", "购置日期", "保质期", "低库存预警"], []), }, "下载模板"),
+      h("button", { class: "btn btn-ghost", onclick: () => A.go("rooms") }, "房间分布"),
+      h("button", { class: "btn btn-ghost", onclick: () => exportAssets(A, rows) }, "导出"),
+      A.isAdmin() ? h("button", { class: "btn btn-primary", onclick: () => importAssetsModal(A) }, "导入 / 新增") : null,
+    ];
+
+    const toolbar = filterBar(A, [
+      h("input", { class: "input search", placeholder: "搜索品名 / 资产编号 / 规格", value: ui.q, onchange: (e) => { ui.q = e.target.value.trim(); A.render(); } }),
+      h("select", { class: "select", onchange: (e) => { ui.room = e.target.value; A.render(); } },
+        selectOptions(st.rooms.map((r) => ({ value: r.id, label: `${r.code} ${r.name}` })), ui.room, "全部房间")),
+      h("select", { class: "select", onchange: (e) => { ui.category = e.target.value; A.render(); } },
+        selectOptions(categories, ui.category, "全部类型")),
+      h("span", { class: "spacer" }),
+      h("span", { class: "small muted" }, `共 ${rows.length} 项`),
+    ]);
+
+    const columns = [
+      { title: "资产编号", key: "code", render: (r) => h("span", { class: "mono small" }, r.code || "—"), width: "130px" },
+      { title: "品名 / 规格", render: (r) => h("div", {}, h("div", { class: "strong" }, r.name), h("div", { class: "small muted" }, `${r.category || "未分类"} · ${r.spec || "—"}`)) },
+      { title: "存放房间", render: (r) => r.room_name || st.rooms.find((x) => x.id === r.room_id)?.name || "未分配", width: "150px" },
+      { title: "总量", key: "quantity", align: "right", render: (r) => h("span", { class: "mono" }, num(r.quantity)) },
+      { title: "已分布", align: "right", render: (r) => h("span", { class: "mono" }, num(r.distributed_qty ?? r.quantity)) },
+      { title: "可用", align: "right", render: (r) => h("span", { class: "mono strong" }, num(r.undistributed_qty ?? Math.max(0, (r.quantity || 0) - (r.distributed_qty || 0)))) },
+      { title: "单价", align: "right", render: (r) => money(r.unit_price) },
+      { title: "总价", align: "right", render: (r) => h("span", { class: "strong mono" }, money(r.total_price ?? (r.unit_price || 0) * (r.quantity || 0))) },
+      { title: "预警", render: (r) => r.low_stock ? b("low", "低库存") : h("span", { class: "muted small" }, "正常"), width: "80px" },
+      { title: "", render: (r) => h("button", { class: "btn btn-sm btn-ghost", onclick: () => assetDetail(A, r) }, "详情"), width: "62px" },
+    ];
+
+    return h("div", {},
+      page("资产台账", "单价 × 数量自动计算总价；房间分布合计不得超过总量", rightActions),
+      h("div", { class: "grid grid-4" },
+        stat("品项数", totals.sku, "▦", "当前筛选结果"),
+        stat("总数量", num(totals.qty), "Σ", "含未分布库存"),
+        stat("总价值", money(totals.value), "¥", "按台账总价汇总"),
+        stat("低库存", totals.low, "!", "建议尽快补货", "warn")),
+      h("div", { class: "card mt-16" }, toolbar, table(columns, rows, { empty: "没有符合条件的资产" }),
+        h("div", { class: "table-foot" }, h("span", {}, `显示 ${rows.length} 条 · 权限内全字段可见`), h("span", { class: "pager" }, h("button", { class: "on" }, "1")))));
+  };
+
+  function exportAssets(A, rows) {
+    const header = ["资产编号", "品名", "类型", "规格", "单价", "数量", "总价", "已分布", "未分布", "存放位置", "责任人", "购置日期", "保质期", "低库存"];
+    const data = rows.map((r) => [r.code || "", r.name, r.category || "", r.spec || "", r.unit_price ?? "", r.quantity ?? "", r.total_price ?? "", r.distributed_qty ?? "", r.undistributed_qty ?? "", r.room_name || "", r.owner_name || "", r.purchase_date || "", r.expiry_date || "", r.low_stock ? "是" : "否"]);
+    downloadCsv(`资产台账_${fmtDate(new Date()).replace(/-/g, "")}.csv`, header, data);
+    A.demoLog("导出", "资产", `资产台账 ${rows.length} 行`);
+    A.store.exports.unshift({ id: "exp-" + Date.now(), actor_name: A.profile.full_name, module: "资产", row_count: rows.length, file_name: "资产台账.csv", created_at: new Date().toISOString() });
+    toast("已导出 CSV（生产环境由 export-job 生成 xlsx）", "ok");
+  }
+
+  function assetDetail(A, r) {
+    const st = A.store;
+    const dists = r.distributions || [{ room_id: r.room_id, room_name: r.room_name, qty: r.quantity }];
+    openDetail(A, `${r.name} · 资产详情`,
+      h("div", { class: "stack" },
+        detailGrid([
+          ["资产编号", r.code], ["类型", r.category], ["规格", r.spec],
+          ["单价", money(r.unit_price)], ["数量", num(r.quantity)], ["总价", money(r.total_price)],
+          ["已分布", num(r.distributed_qty ?? r.quantity)], ["未分布", num(r.undistributed_qty ?? 0)],
+          ["责任人", r.owner_name || "—"], ["购置日期", r.purchase_date || "—"],
+          ["保质期", r.expiry_date || "—"], ["低库存预警", r.low_stock ? "是" : "否"],
+        ]),
+        h("div", { class: "card-head", style: "padding:0 0 10px;border:0" }, h("h3", {}, "房间分布")),
+        table([
+          { title: "房间", render: (d) => st.rooms.find((x) => x.id === d.room_id)?.name || d.room_name || "—" },
+          { title: "数量", align: "right", render: (d) => num(d.qty) },
+          { title: "占比", align: "right", render: (d) => `${Math.round((Number(d.qty || 0) / Math.max(1, Number(r.quantity || 0))) * 100)}%` },
+        ], dists, { empty: "暂无房间分布" }),
+        A.alert("借出会预占可用量；审批通过后扣减对应房间 qty，整借整还不支持部分归还。", "info")),
+      [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "关闭")]);
+  }
+
+  function importAssetsModal(A) {
+    A.modal({
+      title: "导入资产台账",
+      width: "760px",
+      body: h("div", { class: "stack" },
+        A.alert("仅支持 csv/xlsx。建议先下载模板，字段映射后预览；错误行可下载修正。生产环境由 import-assets 写入并生成导入报告。", "info"),
+        h("div", { class: "flex" },
+          h("button", { class: "btn btn-ghost", onclick: () => downloadCsv("资产台账模板.csv", ["品名", "类型", "单价", "数量", "资产编号", "存放位置", "责任人", "购置日期", "保质期", "低库存预警", "房间编号"], []) }, "下载 CSV 模板"),
+          h("label", { class: "btn btn-ghost" }, "选择文件", h("input", { type: "file", accept: ".csv,text/csv", class: "hidden", onchange: (e) => readAssetFile(A, e.target.files[0]) }))),
+        h("textarea", { class: "textarea", id: "asset-import-text", placeholder: "也可直接粘贴 CSV 内容：\n品名,类型,单价,数量,资产编号,房间编号\n医用纱布,低值耗材,18,50,HC-2026-0010,C101" }),
+        h("div", { id: "asset-import-preview" }, h("span", { class: "small muted" }, "选择文件或粘贴后，点击“解析预览”。")),
+      ),
+      footer: [
+        h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "取消"),
+        h("button", { class: "btn btn-ghost", onclick: () => previewAssetCsv(A) }, "解析预览"),
+        h("button", { class: "btn btn-primary", onclick: () => commitAssetImport(A) }, "开始导入"),
+      ],
+    });
+  }
+  let pendingAssetRows = [];
+  function previewAssetCsv(A) {
+    pendingAssetRows = [];
+    const ta = document.getElementById("asset-import-text");
+    const text = (ta && ta.value.trim()) || "";
+    if (!text) return toast("请先选择文件或粘贴 CSV 内容", "err");
+    const rows = parseCsv(text);
+    if (rows.length < 2) return toast("文件至少需要表头 + 1 行数据", "err");
+    const header = rows[0].map((s) => String(s).trim());
+    const idx = (names) => header.findIndex((x) => names.includes(x));
+    const map = {
+      name: idx(["品名", "名称", "name"]), category: idx(["类型", "category"]), price: idx(["单价", "unit_price"]),
+      qty: idx(["数量", "quantity"]), code: idx(["资产编号", "编号", "code"]), room: idx(["房间编号", "存放位置", "room_code"]),
+      owner: idx(["责任人", "owner"]), purchase: idx(["购置日期", "purchase_date"]), expiry: idx(["保质期", "expiry_date"]),
+    };
+    const errors = [];
+    const parsed = [];
+    rows.slice(1).forEach((r, i) => {
+      const name = r[map.name] || "";
+      const qty = Number(r[map.qty]);
+      const price = Number(r[map.price]);
+      if (!name) errors.push([i + 2, "品名不能为空", r.join(",")]);
+      else if (!Number.isFinite(qty) || qty <= 0) errors.push([i + 2, "数量必须为正数", r.join(",")]);
+      else if (!Number.isFinite(price) || price < 0) errors.push([i + 2, "单价必须为非负数", r.join(",")]);
+      else parsed.push({
+        name, category: r[map.category] || "未分类", unit_price: price, quantity: qty,
+        code: r[map.code] || "", room_code: r[map.room] || "", owner_name: r[map.owner] || "",
+        purchase_date: r[map.purchase] || null, expiry_date: r[map.expiry] || null,
+      });
+    });
+    pendingAssetRows = parsed;
+    const box = document.getElementById("asset-import-preview");
+    box.replaceChildren(
+      h("div", { class: "grid grid-3" },
+        h("div", { class: "card stat" }, h("div", { class: "st-ico" }, "✓"), h("div", {}, h("h4", {}, "可导入"), h("b", {}, parsed.length))),
+        h("div", { class: "card stat" }, h("div", { class: "st-ico" }, "!"), h("div", {}, h("h4", {}, "错误行"), h("b", {}, errors.length))),
+        h("div", { class: "card stat" }, h("div", { class: "st-ico" }, "Σ"), h("div", {}, h("h4", {}, "合计金额"), h("b", {}, money(parsed.reduce((s, x) => s + x.unit_price * x.quantity, 0)))))),
+      table([
+        { title: "行", render: (x) => x._line }, { title: "品名", key: "name" },
+        { title: "数量", align: "right", render: (x) => num(x.quantity) },
+        { title: "单价", align: "right", render: (x) => money(x.unit_price) },
+      ], parsed.slice(0, 5).map((x, i) => ({ ...x, _line: i + 2 })), { empty: "没有可导入行" }),
+      errors.length ? h("div", { class: "flex mt-8" },
+        h("span", { class: "badge danger" }, `${errors.length} 行错误`),
+        h("button", { class: "btn btn-sm btn-ghost", onclick: () => downloadCsv("资产导入错误行.csv", ["行号", "错误原因", "原始内容"], errors) }, "下载错误行")) : null,
+    );
+  }
+  function commitAssetImport(A) {
+    if (!pendingAssetRows.length) return toast("请先解析预览，确认无错误行", "err");
+    if (A.demo) {
+      pendingAssetRows.forEach((r, i) => {
+        const room = A.store.rooms.find((x) => x.code === r.room_code) || A.store.rooms[0];
+        A.store.assets.push({
+          id: "imp-" + Date.now() + i, code: r.code || `IMP-${Date.now()}`, name: r.name, category: r.category,
+          spec: "", unit_price: r.unit_price, quantity: r.quantity, total_price: r.unit_price * r.quantity,
+          distributed_qty: r.quantity, undistributed_qty: 0, room_id: room.id, room_name: room.name,
+          owner_name: r.owner_name, purchase_date: r.purchase_date, expiry_date: r.expiry_date, low_stock: false,
+        });
+        room.total_qty = (room.total_qty || 0) + r.quantity;
+        room.total_value = (room.total_value || 0) + r.unit_price * r.quantity;
+      });
+      A.demoLog("导入", "资产", `${pendingAssetRows.length} 行`);
+      A.closeModal();
+      toast(`已导入 ${pendingAssetRows.length} 行，生成导入报告`, "ok");
+      pendingAssetRows = [];
+      A.render();
+    } else {
+      A.invoke("import-assets", { rows: pendingAssetRows }).then(() => {
+        A.closeModal(); A.hydrate().then(() => A.render()); toast("导入完成", "ok");
+      }).catch((e) => toast(A.humanError(e), "err"));
+    }
+  }
+
+  function readAssetFile(A, file) {
+    if (!file) return;
+    if (!/\.csv$/i.test(file.name)) return toast("演示模式仅解析 CSV，xlsx 请在生产环境由 import-assets 处理", "err");
+    const reader = new FileReader();
+    reader.onload = () => {
+      const ta = document.getElementById("asset-import-text");
+      if (ta) ta.value = String(reader.result || "");
+      previewAssetCsv(A);
+    };
+    reader.readAsText(file, "utf-8");
+  }
+
+  /* ---------------- 房间 ---------------- */
+  A.views.rooms = function (A) {
+    const st = A.store;
+    const totalQty = st.rooms.reduce((s, x) => s + Number(x.total_qty || 0), 0);
+    const totalVal = st.rooms.reduce((s, x) => s + Number(x.total_value || 0), 0);
+    const actions = [
+      A.isAdmin() ? h("button", { class: "btn btn-ghost", onclick: () => roomForm(A) }, "新增房间") : null,
+      A.isAdmin() ? h("button", { class: "btn btn-ghost", onclick: () => transferForm(A) }, "房间调拨") : null,
+      h("button", { class: "btn btn-ghost", onclick: () => exportRooms(A) }, "导出汇总"),
+    ];
+    return h("div", {},
+      page("房间视图", "房间主数据 + 屋内全部物件清单与合计；资产调拨需审批留痕", actions),
+      h("div", { class: "grid grid-4" },
+        stat("房间总数", st.rooms.length, "⬡", "含实训室 / 机房 / 仓库"),
+        stat("屋内资产", num(totalQty), "Σ", "按房间分布量汇总"),
+        stat("资产价值", money(totalVal), "¥", "按房间合计"),
+        stat("待处理调拨", (st.transfers || []).filter((x) => x.status === "pending").length, "⇄", "审批后自动归属", "warn")),
+      h("div", { class: "room-grid mt-16" },
+        st.rooms.map((r) => h("div", { class: "room-card", onclick: () => roomDetail(A, r) },
+          h("div", { class: "rc-top" },
+            h("div", { style: "flex:1" }, h("div", { class: "rc-code" }, r.code), h("h4", { style: "margin-top:6px" }, r.name),
+              h("div", { class: "rc-meta" }, `${r.building || ""} ${r.floor || ""} · ${r.room_type || "未分类"} · 责任人 ${r.owner_name || "未指定"}`)),
+            h("span", { class: "badge brand" }, `${r.asset_kinds || 0} 类`)),
+          h("div", { class: "rc-nums" },
+            h("div", {}, h("b", {}, num(r.total_qty)), h("span", {}, "总数量")),
+            h("div", {}, h("b", {}, money(r.total_value)), h("span", {}, "总价值")),
+            h("div", {}, h("b", {}, num(r.reserved_qty || 0)), h("span", {}, "借出预占")))))),
+      h("div", { class: "mt-16" }, A.alert("房间内不细分存放位置；责任人以物品责任人为准。删除或合并房间时，有资产必须先指定归入房间。", "info")));
+  };
+
+  function roomDetail(A, r) {
+    const st = A.store;
+    const items = st.assets.filter((x) => x.room_id === r.id || (x.distributions || []).some((d) => d.room_id === r.id));
+    const rows = items.map((x) => ({
+      ...x,
+      qty_here: (x.distributions || []).find((d) => d.room_id === r.id)?.qty ?? (x.room_id === r.id ? x.quantity : 0),
+    }));
+    openDetail(A, `${r.code} · ${r.name}`,
+      h("div", { class: "stack" },
+        detailGrid([
+          ["房间编号", r.code], ["房间名称", r.name], ["楼栋 / 楼层", `${r.building || "—"} / ${r.floor || "—"}`],
+          ["类型", r.room_type], ["责任人", r.owner_name || "未指定"], ["资产合计", `${num(r.total_qty)} 件 · ${money(r.total_value)}`],
+        ]),
+        h("div", { class: "flex-between" }, h("h3", { style: "margin:0;font-size:15px" }, "屋内物件清单"), h("button", { class: "btn btn-sm btn-ghost", onclick: () => roomExport(A, r, rows) }, "导出本房间")),
+        table([
+          { title: "品名", render: (x) => h("div", {}, h("b", {}, x.name), h("div", { class: "small muted" }, x.code || "—")) },
+          { title: "数量", align: "right", render: (x) => num(x.qty_here) },
+          { title: "单价", align: "right", render: (x) => money(x.unit_price) },
+          { title: "小计", align: "right", render: (x) => money((x.qty_here || 0) * (x.unit_price || 0)) },
+          { title: "责任人", render: (x) => x.owner_name || "—" },
+        ], rows, { empty: "该房间暂无资产" }),
+        h("div", { class: "flex", style: "justify-content:flex-end;font-weight:600" }, `合计：${num(rows.reduce((s, x) => s + Number(x.qty_here || 0), 0))} 件 · ${money(rows.reduce((s, x) => s + Number(x.qty_here || 0) * Number(x.unit_price || 0), 0))}`)),
+      [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "关闭")]);
+  }
+
+  function roomExport(A, r, rows) {
+    downloadCsv(`${r.code}_房间资产.csv`, ["品名", "资产编号", "房间数量", "单价", "小计", "责任人"],
+      rows.map((x) => [x.name, x.code || "", x.qty_here, x.unit_price, (x.qty_here || 0) * (x.unit_price || 0), x.owner_name || ""]));
+    A.demoLog("导出", "房间", `${r.code} 汇总+明细`);
+    toast("已导出房间汇总与明细", "ok");
+  }
+
+  function exportRooms(A) {
+    downloadCsv("房间资产汇总.csv", ["房间编号", "房间名称", "楼栋", "楼层", "类型", "责任人", "物品种类", "总数量", "总价值"],
+      A.store.rooms.map((r) => [r.code, r.name, r.building, r.floor, r.room_type, r.owner_name || "", r.asset_kinds || 0, r.total_qty, r.total_value]));
+    A.demoLog("导出", "房间", `房间 ${A.store.rooms.length} 间`);
+    toast("已导出房间汇总（生产含汇总页 + 明细页）", "ok");
+  }
+
+  function roomForm(A) {
+    const code = h("input", { class: "input", placeholder: "如 A103" });
+    const name = h("input", { class: "input", placeholder: "房间名称" });
+    const type = h("select", { class: "select" }, selectOptions(["实训室", "教室", "机房", "仓库", "办公室"], "实训室"));
+    A.modal({
+      title: "新增房间", body: h("div", { class: "stack" }, field("房间编号", code), field("房间名称", name), field("房间类型", type)),
+      footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "取消"),
+        h("button", { class: "btn btn-primary", onclick: () => {
+          if (!code.value.trim() || !name.value.trim()) return toast("编号与名称必填", "err");
+          A.store.rooms.push({ id: "room-" + Date.now(), code: code.value.trim(), name: name.value.trim(), building: "A栋", floor: "1F", room_type: type.value, total_qty: 0, total_value: 0, asset_kinds: 0 });
+          A.demoLog("新增", "房间", `${code.value} ${name.value}`);
+          A.closeModal(); A.render(); toast("房间已新增", "ok");
+        } }, "保存")],
+    });
+  }
+
+  function transferForm(A) {
+    const from = h("select", { class: "select" }, selectOptions(A.store.rooms.map((r) => ({ value: r.id, label: `${r.code} ${r.name}` })), "", "调出房间"));
+    const to = h("select", { class: "select" }, selectOptions(A.store.rooms.map((r) => ({ value: r.id, label: `${r.code} ${r.name}` })), "", "调入房间"));
+    const asset = h("select", { class: "select" }, selectOptions(A.store.assets.map((x) => ({ value: x.id, label: `${x.name}（${x.code || "无编号"}）` })), "", "选择资产"));
+    const qty = h("input", { class: "input", type: "number", min: 1, value: 1 });
+    A.modal({
+      title: "房间调拨申请",
+      body: h("div", { class: "stack" }, A.alert("调拨需管理员审批，审批通过后自动更新 room_assets 分布并留痕。", "info"),
+        field("调出房间", from), field("调入房间", to), field("资产", asset), field("数量", qty)),
+      footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "取消"),
+        h("button", { class: "btn btn-primary", onclick: () => {
+          if (!from.value || !to.value || !asset.value) return toast("请选择调出、调入房间与资产", "err");
+          const a = A.store.assets.find((x) => x.id === asset.value);
+          A.store.transfers = A.store.transfers || [];
+          A.store.transfers.push({ id: "tr-" + Date.now(), asset_name: a.name, from_room: from.options[from.selectedIndex].text, to_room: to.options[to.selectedIndex].text, qty: Number(qty.value), status: "pending" });
+          A.demoLog("提交", "房间调拨", `${a.name} × ${qty.value}`);
+          A.closeModal(); A.render(); toast("调拨申请已提交，等待审批", "ok");
+        } }, "提交申请")],
+    });
+  }
+
+  /* ---------------- 借出 ---------------- */
+  A.views.loans = function (A) {
+    const st = A.store;
+    A.ui.loans = A.ui.loans || { status: "" };
+    const status = A.ui.loans.status;
+    const rows = st.loans.filter((x) => !status || x.status === status);
+    const actions = [h("button", { class: "btn btn-ghost", onclick: () => loanForm(A) }, "发起借出"),
+      h("button", { class: "btn btn-ghost", onclick: () => exportLoans(A, rows) }, "导出")];
+    return h("div", {},
+      page("借出与归还", "提交预占 → 审批通过扣减 → 整借整还；逾期只提醒不罚", actions),
+      h("div", { class: "grid grid-4" },
+        stat("待审批", st.loans.filter((x) => x.status === "pending").length, "✓", "需管理员处理", "warn"),
+        stat("借用中", st.loans.filter((x) => x.status === "approved").length, "⇄", "已扣减房间分布"),
+        stat("已逾期", st.loans.filter((x) => x.status === "overdue").length, "!", "提醒归还，不设罚则", "danger"),
+        stat("预占总量", num(st.loans.filter((x) => ["pending", "approved", "overdue"].includes(x.status)).reduce((s, x) => s + Number(x.total_qty || 0), 0)), "Σ", "提交即预占")),
+      h("div", { class: "card mt-16" },
+        filterBar(A, [
+          h("select", { class: "select", onchange: (e) => { A.ui.loans.status = e.target.value; A.render(); } },
+            selectOptions([{ value: "pending", label: "待审批" }, { value: "approved", label: "借用中" }, { value: "overdue", label: "已逾期" }, { value: "returned", label: "已归还" }], status, "全部状态")),
+          h("span", { class: "spacer" }), h("span", { class: "small muted" }, `共 ${rows.length} 条`),
+        ]),
+        table([
+          { title: "单号", key: "loan_no", render: (x) => h("span", { class: "mono small" }, x.loan_no), width: "130px" },
+          { title: "借出人", render: (x) => h("div", {}, h("b", {}, x.applicant_name), h("div", { class: "small muted" }, x.room_name)) },
+          { title: "物品", render: (x) => (x.items || []).map((i) => `${i.name} × ${i.qty}`).join("；") || "—" },
+          { title: "借出 / 预计归还", render: (x) => h("div", { class: "small" }, h("div", {}, fmtDateTime(x.borrow_at)), h("div", { class: "muted" }, "至 " + fmtDateTime(x.due_at))) },
+          { title: "用途", key: "purpose", render: (x) => h("span", { class: "small" }, x.purpose || "—") },
+          { title: "状态", render: (x) => b(x.status) },
+          { title: "", render: (x) => h("div", { class: "flex" },
+            h("button", { class: "btn btn-sm btn-ghost", onclick: () => loanDetail(A, x) }, "详情"),
+            x.status === "pending" && A.isAdmin() ? h("button", { class: "btn btn-sm btn-primary", onclick: () => decideLoan(A, x, "approved") }, "通过") : null,
+            x.status === "approved" ? h("button", { class: "btn btn-sm btn-ghost", onclick: () => decideLoan(A, x, "returned") }, "归还") : null), width: "160px" },
+        ], rows, { empty: "没有借出记录" })));
+  };
+
+  function loanDetail(A, x) {
+    openDetail(A, `借出单 ${x.loan_no}`,
+      h("div", { class: "stack" },
+        detailGrid([["借出人", x.applicant_name], ["房间", x.room_name], ["借出时间", fmtDateTime(x.borrow_at)], ["预计归还", fmtDateTime(x.due_at)], ["用途", x.purpose], ["状态", b(x.status)]]),
+        table([{ title: "物品", key: "name" }, { title: "数量", align: "right", render: (i) => num(i.qty) }, { title: "房间可用", align: "right", render: (i) => num(i.available) }], x.items || []),
+        h("div", { class: "timeline" },
+          h("div", { class: "tl-item" }, h("b", {}, "提交申请 · 预占库存"), h("div", { class: "tl-meta" }, fmtDateTime(x.borrow_at))),
+          x.status !== "pending" ? h("div", { class: "tl-item" }, h("b", {}, "管理员审批通过 · 扣减房间分布"), h("div", { class: "tl-meta" }, "操作人 姜阳")) : null,
+          x.status === "returned" ? h("div", { class: "tl-item" }, h("b", {}, "归还入库 · 恢复分布"), h("div", { class: "tl-meta" }, "整借整还")) : null)),
+      [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "关闭")]);
+  }
+
+  function decideLoan(A, x, status) {
+    const label = status === "approved" ? "通过" : "归还";
+    confirm(A, `确认${label}借出单？`, status === "approved" ? "通过后将扣减对应房间 qty；请确认库存充足。" : "将恢复对应房间分布，整借整还。", () => {
+      A.action({
+        fn: "asset-loan-decide",
+        body: { loan_id: x.id, decision: status === "approved" ? "approve" : "return" },
+        demo: () => { x.status = status; },
+        action: label, module: "借出", detail: `${x.loan_no} ${label}`,
+        success: `已${label}`,
+      });
+    }, label);
+  }
+
+  function loanForm(A) {
+    const room = h("select", { class: "select" }, selectOptions(A.store.rooms.map((r) => ({ value: r.id, label: `${r.code} ${r.name}` })), "", "选择房间"));
+    const asset = h("select", { class: "select" }, selectOptions(A.store.assets.map((x) => ({ value: x.id, label: `${x.name}（可用 ${x.undistributed_qty ?? x.quantity}）` })), "", "选择资产"));
+    const qty = h("input", { class: "input", type: "number", min: 1, value: 1 });
+    const due = h("input", { class: "input", type: "date", value: new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10) });
+    const purpose = h("textarea", { class: "textarea", placeholder: "用途说明" });
+    A.modal({
+      title: "发起借出申请", width: "620px",
+      body: h("div", { class: "stack" }, A.alert("提交即预占，管理员审批通过才扣减；借出与报修必须指定房间。", "info"),
+        field("借出房间", room), field("借出设备", asset), field("数量", qty), field("预计归还日期", due), field("用途", purpose)),
+      footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "取消"),
+        h("button", { class: "btn btn-primary", onclick: () => {
+          const a = A.store.assets.find((x) => x.id === asset.value);
+          if (!room.value || !a) return toast("请选择房间和资产", "err");
+          if (Number(qty.value) < 1) return toast("数量至少为 1", "err");
+          const r = A.store.rooms.find((x) => x.id === room.value);
+          A.store.loans.unshift({ id: "loan-" + Date.now(), loan_no: "J" + Date.now(), applicant_id: A.profile.id, applicant_name: A.profile.full_name, room_id: r.id, room_name: `${r.code} ${r.name}`, borrow_at: new Date().toISOString(), due_at: new Date(due.value).toISOString(), purpose: purpose.value, status: "pending", total_qty: Number(qty.value), items: [{ name: a.name, qty: Number(qty.value), available: a.undistributed_qty ?? a.quantity }] });
+          A.demoLog("提交", "借出", `${a.name} × ${qty.value}`);
+          A.closeModal(); A.render(); toast("借出申请已提交，等待审批", "ok");
+        } }, "提交申请")],
+    });
+  }
+
+  function exportLoans(A, rows) {
+    downloadCsv("借出记录.csv", ["单号", "借出人", "房间", "物品", "数量", "借出时间", "预计归还", "状态", "用途"],
+      rows.map((x) => [x.loan_no, x.applicant_name, x.room_name, (x.items || []).map((i) => i.name).join("；"), x.total_qty, fmtDateTime(x.borrow_at), fmtDateTime(x.due_at), x.status, x.purpose || ""]));
+    A.demoLog("导出", "借出", `${rows.length} 行`);
+    toast("已导出借出记录", "ok");
+  }
+
+  /* ---------------- 报修 ---------------- */
+  A.views.repairs = function (A) {
+    const st = A.store;
+    const cols = [
+      { key: "submitted", label: "待受理" },
+      { key: "repairing", label: "处理中", statuses: ["accepted", "assigned", "repairing"] },
+      { key: "pending_confirm", label: "待确认" },
+      { key: "closed", label: "已关闭", statuses: ["closed", "rejected", "on_hold"] },
+    ];
+    const actions = [h("button", { class: "btn btn-primary", onclick: () => repairForm(A) }, "新建报修"),
+      h("button", { class: "btn btn-ghost", onclick: () => exportRepairs(A) }, "导出")];
+    return h("div", {},
+      page("报修工单", "提交 → 受理 → 派单/维修 → 完成确认 → 关闭；普通 72h / 紧急 24h SLA", actions),
+      h("div", { class: "grid grid-4" },
+        stat("待受理", st.repairs.filter((x) => x.status === "submitted").length, "⚑", "需管理员指定负责人", "warn"),
+        stat("维修中", st.repairs.filter((x) => ["accepted", "assigned", "repairing"].includes(x.status)).length, "⚙", "含已派单"),
+        stat("待确认", st.repairs.filter((x) => x.status === "pending_confirm").length, "✓", "报修人验收"),
+        stat("SLA 超时", st.repairs.filter((x) => x.sla_due_at && new Date(x.sla_due_at) < new Date() && !["closed", "rejected"].includes(x.status)).length, "!", "已升级提醒", "danger")),
+      h("div", { class: "kanban mt-16" },
+        cols.map((c) => h("div", { class: "kb-col" },
+          h("h4", {}, h("span", {}, c.label), h("span", {}, st.repairs.filter((x) => (c.statuses || [c.key]).includes(x.status)).length)),
+          st.repairs.filter((x) => (c.statuses || [c.key]).includes(x.status)).map((x) => h("div", {
+            class: "kb-card " + (x.urgency === "urgent" ? "urgent" : ""), onclick: () => repairDetail(A, x),
+          }, h("b", {}, x.item_name), h("div", { class: "kb-meta" }, `${x.room_name} · ${x.reporter_name}`), h("div", { class: "flex-between mt-8" }, b(x.status), h("span", { class: "small muted" }, fmtDateTime(x.sla_due_at))))),
+          !st.repairs.some((x) => (c.statuses || [c.key]).includes(x.status)) ? h("div", { class: "small muted", style: "padding:8px" }, "暂无工单") : null))),
+      h("div", { class: "mt-16" }, A.alert("允许先报修后补录台账；补录后可按资产编号 / 房间 / 报修人回填关联。维修费用仅记录，不参与库存。", "info")));
+  };
+
+  function repairDetail(A, x) {
+    const st = A.store;
+    const events = x.events || [
+      { at: x.created_at, text: `提交报修 · ${x.reporter_name}`, by: x.reporter_name },
+      ...(x.assignee_name ? [{ at: x.created_at, text: `派单给 ${x.assignee_name}`, by: "姜阳" }] : []),
+      ...(x.status === "pending_confirm" || x.status === "closed" ? [{ at: x.sla_due_at, text: "维修完成，提交确认", by: x.assignee_name }] : []),
+      ...(x.status === "closed" ? [{ at: x.sla_due_at, text: "报修人确认关闭", by: x.reporter_name }] : []),
+    ];
+    const adminActions = [];
+    if (x.status === "submitted" && A.isAdmin()) adminActions.push(h("button", { class: "btn btn-primary btn-sm", onclick: () => repairMove(A, x, "accepted", "受理") }, "受理"));
+    if (["accepted", "assigned"].includes(x.status) && A.isAdmin()) adminActions.push(h("button", { class: "btn btn-ghost btn-sm", onclick: () => repairMove(A, x, "repairing", "开始维修") }, "开始维修"));
+    if (x.status === "repairing") adminActions.push(h("button", { class: "btn btn-primary btn-sm", onclick: () => repairMove(A, x, "pending_confirm", "完成待确认") }, "提交完成"));
+    if (x.status === "pending_confirm" && !A.isAdmin()) adminActions.push(h("button", { class: "btn btn-primary btn-sm", onclick: () => repairMove(A, x, "closed", "确认关闭") }, "确认并评价"));
+    if (!["closed", "rejected"].includes(x.status) && A.isAdmin()) adminActions.push(h("button", { class: "btn btn-ghost btn-sm", onclick: () => repairMove(A, x, "on_hold", "挂起") }, "挂起"));
+    openDetail(A, `报修 ${x.repair_no}`,
+      h("div", { class: "stack" },
+        detailGrid([["报修物品", x.item_name], ["资产编号", x.asset_code || "未关联"], ["所在房间", x.room_name], ["报修人", x.reporter_name], ["联系电话", x.phone || "138****0001"], ["故障类型", x.fault_type], ["紧急程度", b(x.urgency)], ["SLA 截止", fmtDateTime(x.sla_due_at)], ["维修负责人", x.assignee_name || "未指定"], ["维修费用", x.cost == null ? "未记录" : money(x.cost)], ["状态", b(x.status)], ["满意度", x.satisfaction ? `${x.satisfaction} / 5` : "待评价"]]),
+        h("div", {}, h("label", { class: "small muted" }, "故障描述"), h("p", { style: "margin:4px 0 0" }, x.description)),
+        h("div", { class: "flex small muted" }, `附件 ${x.attachments || 0} 个 · 仅记录处理过程`),
+        h("div", { class: "timeline" }, events.map((e) => h("div", { class: "tl-item" }, h("b", {}, e.text), h("div", { class: "tl-meta" }, `${fmtDateTime(e.at)} · ${e.by || ""}`))))),
+      [...adminActions, h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "关闭")]);
+  }
+
+  function repairMove(A, x, status, label) {
+    const actionMap = {
+      accepted: "accept", assigned: "assign", repairing: "start",
+      pending_confirm: "complete", closed: "confirm", on_hold: "hold", rejected: "reject",
+    };
+    A.action({
+      fn: "asset-repair-action",
+      body: { repair_id: x.id, action: actionMap[status] || status, payload: { note: label } },
+      demo: () => { x.status = status; if (status === "closed") x.satisfaction = 5; },
+      action: label, module: "报修", detail: `${x.repair_no} → ${status}`, success: `已${label}`,
+    });
+  }
+
+  function repairForm(A) {
+    const item = h("input", { class: "input", placeholder: "报修物品 / 资产名称" });
+    const code = h("input", { class: "input", placeholder: "资产编号（可暂不填）" });
+    const room = h("select", { class: "select" }, selectOptions(A.store.rooms.map((r) => ({ value: r.id, label: `${r.code} ${r.name}` })), "", "所在房间"));
+    const fault = h("select", { class: "select" }, selectOptions(["设备故障", "部件损坏", "电路故障", "显示异常", "缺失部件", "其他"], "设备故障"));
+    const desc = h("textarea", { class: "textarea", placeholder: "故障描述" });
+    const urgent = h("select", { class: "select" }, selectOptions([{ value: "normal", label: "普通（72h）" }, { value: "urgent", label: "紧急（24h）" }], "normal"));
+    A.modal({
+      title: "新建报修", width: "640px",
+      body: h("div", { class: "stack" }, A.alert("可先报修后补录台账；图片/视频附件在生产环境上传至 attachments 私有桶。", "info"),
+        field("报修物品", item), field("资产编号（可选）", code), field("所在房间", room), field("故障类型", fault), field("故障描述", desc), field("紧急程度", urgent)),
+      footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "取消"),
+        h("button", { class: "btn btn-primary", onclick: () => {
+          if (!item.value.trim() || !room.value || !desc.value.trim()) return toast("物品、房间、故障描述必填", "err");
+          const r = A.store.rooms.find((x) => x.id === room.value);
+          A.store.repairs.unshift({ id: "rep-" + Date.now(), repair_no: "W" + Date.now(), reporter_id: A.profile.id, reporter_name: A.profile.full_name, room_id: r.id, room_name: `${r.code} ${r.name}`, item_name: item.value.trim(), asset_code: code.value.trim(), fault_type: fault.value, description: desc.value.trim(), urgency: urgent.value, status: "submitted", assignee_name: null, sla_due_at: new Date(Date.now() + (urgent.value === "urgent" ? 24 : 72) * 3600000).toISOString(), cost: null, attachments: 0, created_at: new Date().toISOString() });
+          A.demoLog("提交", "报修", item.value);
+          A.closeModal(); A.render(); toast("报修已提交，等待受理", "ok");
+        } }, "提交")],
+    });
+  }
+
+  function exportRepairs(A) {
+    const rows = A.store.repairs;
+    downloadCsv("报修工单.csv", ["单号", "物品", "资产编号", "房间", "报修人", "故障类型", "紧急程度", "状态", "负责人", "SLA截止", "费用", "满意度"],
+      rows.map((x) => [x.repair_no, x.item_name, x.asset_code || "", x.room_name, x.reporter_name, x.fault_type, x.urgency, x.status, x.assignee_name || "", fmtDateTime(x.sla_due_at), x.cost ?? "", x.satisfaction ?? ""]));
+    A.demoLog("导出", "报修", `${rows.length} 行`);
+    toast("已导出报修工单", "ok");
+  }
+
+  /* ---------------- 课表 ---------------- */
+  A.views.schedule = function (A) {
+    const st = A.store;
+    A.ui.schedule = A.ui.schedule || { semester: "2026-2027-1", class: "c1", mode: "class" };
+    const ui = A.ui.schedule;
+    const days = ["周一", "周二", "周三", "周四", "周五"];
+    const periods = [
+      { key: "1-2", label: "第 1-2 节", time: "08:00-09:40" },
+      { key: "3-4", label: "第 3-4 节", time: "10:00-11:40" },
+      { key: "5-6", label: "第 5-6 节", time: "13:30-15:10" },
+      { key: "7-8", label: "第 7-8 节", time: "15:30-17:10" },
+      { key: "9-10", label: "第 9-10 节", time: "18:00-19:40" },
+    ];
+    const visible = st.schedules.filter((s) => (ui.mode === "class" ? s.class_id === (A.isStudent() ? A.profile.class_id : ui.class) : s.teacher_id === A.profile.id || A.isAdmin()));
+    const conflicts = (st.conflicts || [
+      { id: "cf1", batch: "2026-2027-1 第 3 周导入", type: "教室冲突", detail: "A101 周一 1-2 节同时被 2025级护理1班 / 2025级护理2班占用", status: "pending", created_at: new Date().toISOString() },
+      { id: "cf2", batch: "2026-2027-1 第 3 周导入", type: "教师冲突", detail: "王雅琴 周三 5-6 节同时排了两门课", status: "blocked", created_at: new Date().toISOString() },
+    ]).filter((x) => x.status === "pending" || x.status === "blocked");
+    const freeze = st.changes.filter((x) => ["pending_academic", "pending_admin"].includes(x.status));
+
+    const grid = h("table", { class: "schedule" },
+      h("thead", {}, h("tr", {}, h("th", { style: "width:76px" }, "节次"), days.map((d) => h("th", {}, d)))),
+      h("tbody", {}, periods.map((p) => h("tr", {},
+        h("td", { class: "period" }, h("b", { style: "display:block;font-size:11px" }, p.label), h("span", { style: "font-size:10px" }, p.time)),
+        days.map((d, i) => {
+          const items = visible.filter((s) => Number(s.weekday) === i + 1 && s.period === p.key);
+          return h("td", {}, items.map((s) => h("div", { class: "slot " + (s.status === "conflict" ? "conflict" : s.is_override ? "override" : "") },
+            s.is_override ? h("span", { class: "slot-tag" }, "调窜") : null,
+            h("b", {}, s.course_name),
+            h("span", {}, `${s.teacher_name || ""} · ${s.room_text || s.room_name || ""}`),
+            h("span", {}, s.class_name || st.classes.find((c) => c.id === s.class_id)?.name || ""))));
+        })
+      )))
+    );
+
+    return h("div", {},
+      page("课表", "学期隔离；调窜课审批期间按“班级 + 教师”冻结", [
+        A.isAdmin() ? h("button", { class: "btn btn-ghost", onclick: () => downloadCsv("课表导入模板.csv", ["学期", "星期", "节次", "开始时间", "结束时间", "班级", "课程", "教师工号", "教室"], []) }, "下载模板") : null,
+        A.isAdmin() ? h("button", { class: "btn btn-ghost", onclick: () => importSchedule(A) }, "导入课表") : null,
+        A.isStudent() ? null : h("button", { class: "btn btn-ghost", onclick: () => exportSchedule(A) }, "导出"),
+      ]),
+      freeze.length ? A.alert(`冻结提醒：${freeze.map((x) => `${x.class_name} / ${x.teacher_name}`).join("；")} 存在待审批调窜课，冻结期内导入与冲突特批均需管理员确认，且不得绕过冻结。`, "warn") : null,
+      h("div", { class: "card mt-16" },
+        filterBar(A, [
+          h("select", { class: "select", onchange: (e) => { ui.semester = e.target.value; A.render(); } }, selectOptions(["2026-2027-1", "2026-2027-2", "2025-2026-2"], ui.semester)),
+          A.isStudent()
+            ? h("span", { class: "badge brand" }, st.classes.find((c) => c.id === A.profile.class_id)?.name || "本班")
+            : h("select", { class: "select", onchange: (e) => { ui.class = e.target.value; A.render(); } }, selectOptions(st.classes.map((c) => ({ value: c.id, label: c.name })), ui.class)),
+          A.isStudent() ? null : h("div", { class: "flex" },
+            h("button", { class: "btn btn-sm " + (ui.mode === "class" ? "btn-primary" : "btn-ghost"), onclick: () => { ui.mode = "class"; A.render(); } }, "班级课表"),
+            h("button", { class: "btn btn-sm " + (ui.mode === "teacher" ? "btn-primary" : "btn-ghost"), onclick: () => { ui.mode = "teacher"; A.render(); } }, "我的课表")),
+          h("span", { class: "spacer" }),
+          h("span", { class: "badge brand" }, ui.semester),
+          h("span", { class: "small muted" }, `本周 ${visible.length} 个课时`),
+        ]),
+        h("div", { class: "card-body tight", style: "padding:14px" }, grid)),
+      A.isStudent() ? null : h("div", { class: "grid grid-2 mt-16" },
+        card("冲突待处理", conflicts.length ? h("div", { class: "stack" }, conflicts.map((c) => h("div", { class: "flex-between", style: "padding:10px 0;border-bottom:1px dashed var(--line)" },
+          h("div", {}, h("b", {}, `${c.type} · ${c.status === "blocked" ? "被冻结拦截" : "待管理员放行"}`), h("div", { class: "small muted" }, c.detail)),
+          A.isAdmin() && c.status === "pending" ? h("button", { class: "btn btn-sm btn-primary", onclick: () => approveConflict(A, c) }, "特批放行") : b(c.status)))) : A.empty("暂无冲突"), {
+          sub: "冲突行进队列，放行后才写正式课表",
+        }),
+        card("学期与冻结规则", h("div", { class: "stack small" },
+          h("div", { class: "flex-between" }, h("span", {}, "当前学期"), h("b", {}, ui.semester)),
+          h("div", { class: "flex-between" }, h("span", {}, "冻结粒度"), h("b", {}, "班级 + 教师")),
+          h("div", { class: "flex-between" }, h("span", {}, "审批链"), h("b", {}, "教务 → 管理员")),
+          A.alert("冻结优先级最高：冻结期内课表导入不得直接写入，冲突特批必须管理员二次确认。", "info")))));
+  };
+
+  function approveConflict(A, c) {
+    confirm(A, "确认特批放行？", `${c.type}：${c.detail}。放行将写入正式课表并留痕。`, () => {
+      A.action({ fn: "schedule-conflict-review", body: { conflict_id: c.id, decision: "approve" }, demo: () => { c.status = "approved"; }, action: "特批", module: "课表", detail: c.type, success: "已放行并留痕" });
+    }, "放行");
+  }
+
+  function importSchedule(A) {
+    A.modal({
+      title: "导入课表",
+      body: h("div", { class: "stack" }, A.alert("同学期 + 同星期 + 时间重叠 + 周次重叠，分别检查班级、教师、教室冲突。冲突行进入队列，不直接写正式课表。", "info"),
+        h("div", { class: "flex" }, h("button", { class: "btn btn-ghost", onclick: () => downloadCsv("课表导入模板.csv", ["学期", "星期", "节次", "开始时间", "结束时间", "班级", "课程", "教师工号", "教室"], []) }, "下载模板"),
+          h("label", { class: "btn btn-ghost" }, "选择 CSV", h("input", { type: "file", accept: ".csv", class: "hidden" }))),
+        h("textarea", { class: "textarea", placeholder: "学期,星期,节次,班级,课程,教师工号,教室\n2026-2027-1,1,1-2,2025级护理1班,基础护理学,T2026001,A101" })),
+      footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "取消"),
+        h("button", { class: "btn btn-primary", onclick: () => { A.closeModal(); toast("演示模式：已生成 2 条冲突并进入待审核队列", "ok"); } }, "开始导入")],
+    });
+  }
+
+  function exportSchedule(A) {
+    const rows = A.store.schedules;
+    downloadCsv("课表.csv", ["学期", "星期", "节次", "开始", "结束", "班级", "课程", "教师", "教室"],
+      rows.map((s) => ["2026-2027-1", s.weekday, s.period, s.start_time, s.end_time, A.store.classes.find((c) => c.id === s.class_id)?.name || "", s.course_name, s.teacher_name, s.room_text]));
+    A.demoLog("导出", "课表", `${rows.length} 行`);
+    toast("已导出课表", "ok");
+  }
+
+  /* ---------------- 调窜课 ---------------- */
+  A.views.changes = function (A) {
+    const st = A.store;
+    A.ui.changes = A.ui.changes || { status: "" };
+    const rows = st.changes.filter((x) => !A.ui.changes.status || x.status === A.ui.changes.status);
+    const pending = st.changes.filter((x) => ["pending_academic", "pending_admin"].includes(x.status));
+    return h("div", {},
+      page("调窜课", "教师实时申请；教务 → 管理员两级审批；提交即冻结", [
+        h("button", { class: "btn btn-primary", onclick: () => changeForm(A) }, "申请调窜课"),
+        h("button", { class: "btn btn-ghost", onclick: () => exportChanges(A, rows) }, "导出"),
+      ]),
+      pending.length ? A.alert(`当前冻结 ${pending.length} 组：${pending.map((x) => `${x.class_name} / ${x.teacher_name}`).join("；")}。冻结期间课表导入需管理员确认，冲突放行不得绕过冻结。`, "warn") : null,
+      h("div", { class: "grid grid-4 mt-16" },
+        stat("待教务审核", st.changes.filter((x) => x.status === "pending_academic").length, "①", "教务子角色处理", "warn"),
+        stat("待管理员终审", st.changes.filter((x) => x.status === "pending_admin").length, "②", "终审通过后更新课表"),
+        stat("已通过", st.changes.filter((x) => x.status === "approved").length, "✓", "已写 override"),
+        stat("冻结中", pending.length, "❄", "按班级 + 教师")),
+      h("div", { class: "card mt-16" },
+        filterBar(A, [
+          h("select", { class: "select", onchange: (e) => { A.ui.changes.status = e.target.value; A.render(); } },
+            selectOptions([{ value: "pending_academic", label: "待教务审核" }, { value: "pending_admin", label: "待管理员终审" }, { value: "approved", label: "已通过" }, { value: "rejected", label: "已驳回" }], A.ui.changes.status, "全部状态")),
+          h("span", { class: "spacer" }), h("span", { class: "small muted" }, `共 ${rows.length} 条`),
+        ]),
+        table([
+          { title: "申请人", render: (x) => h("div", {}, h("b", {}, x.teacher_name), h("div", { class: "small muted" }, x.class_name)) },
+          { title: "课程", key: "course_name" },
+          { title: "原时间 → 目标时间", render: (x) => h("div", { class: "small" }, h("div", {}, `${x.original_date} 原课表`), h("div", { class: "muted" }, `→ ${x.target_date} ${x.target_start}-${x.target_end}`)) },
+          { title: "原因", key: "reason", render: (x) => h("span", { class: "small" }, x.reason) },
+          { title: "状态", render: (x) => b(x.status) },
+          { title: "", render: (x) => h("div", { class: "flex" },
+            h("button", { class: "btn btn-sm btn-ghost", onclick: () => changeDetail(A, x) }, "详情"),
+            x.status === "pending_academic" && A.isAcademic() ? h("button", { class: "btn btn-sm btn-primary", onclick: () => reviewChange(A, x, "academic") }, "教务通过") : null,
+            x.status === "pending_admin" && A.isAdmin() ? h("button", { class: "btn btn-sm btn-primary", onclick: () => reviewChange(A, x, "admin") }, "终审通过") : null,
+            ["pending_academic", "pending_admin"].includes(x.status) && A.isAdmin() ? h("button", { class: "btn btn-sm btn-danger", onclick: () => rejectChange(A, x) }, "驳回") : null), width: "190px" },
+        ], rows, { empty: "没有调窜课申请" })));
+  };
+
+  function changeDetail(A, x) {
+    openDetail(A, `调窜课 · ${x.course_name}`,
+      h("div", { class: "stack" }, detailGrid([["申请人", x.teacher_name], ["班级", x.class_name], ["课程", x.course_name], ["原时间", x.original_date], ["目标时间", `${x.target_date} ${x.target_start}-${x.target_end}`], ["状态", b(x.status)]]),
+        h("div", {}, h("label", { class: "small muted" }, "申请原因"), h("p", {}, x.reason)),
+        h("div", { class: "timeline" },
+          h("div", { class: "tl-item" }, h("b", {}, "教师提交 · 冻结班级 + 教师"), h("div", { class: "tl-meta" }, fmtDateTime(x.created_at))),
+          ["pending_admin", "approved"].includes(x.status) ? h("div", { class: "tl-item" }, h("b", {}, "教务审核通过"), h("div", { class: "tl-meta" }, "李文静")) : null,
+          x.status === "approved" ? h("div", { class: "tl-item" }, h("b", {}, "管理员终审通过 · 写入 override"), h("div", { class: "tl-meta" }, "姜阳")) : null)),
+      [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "关闭")]);
+  }
+
+  function reviewChange(A, x, level) {
+    confirm(A, level === "academic" ? "教务审核通过？" : "终审通过？", level === "academic" ? "通过后转管理员终审，冻结持续。" : "通过后更新课表 override，并解除冻结。", () => {
+      A.action({
+        fn: "schedule-change-review", body: { change_id: x.id, level, decision: "approve" },
+        demo: () => { x.status = level === "academic" ? "pending_admin" : "approved"; },
+        action: "审核", module: "调窜课", detail: `${x.course_name} ${level}`, success: "审核已通过",
+      });
+    }, "通过");
+  }
+  function rejectChange(A, x) {
+    confirm(A, "确认驳回？", "驳回后解除冻结，原课表不变。", () => {
+      A.action({ fn: "schedule-change-review", body: { change_id: x.id, decision: "reject" }, demo: () => { x.status = "rejected"; }, action: "驳回", module: "调窜课", detail: x.course_name, success: "已驳回" });
+    }, "驳回");
+  }
+
+  function changeForm(A) {
+    const cls = h("select", { class: "select" }, selectOptions(A.store.classes.map((c) => ({ value: c.id, label: c.name })), "", "选择班级"));
+    const course = h("input", { class: "input", list: "course-list", placeholder: "课程名称" });
+    const original = h("input", { class: "input", type: "date", value: new Date().toISOString().slice(0, 10) });
+    const target = h("input", { class: "input", type: "date", value: new Date(Date.now() + 86400000).toISOString().slice(0, 10) });
+    const start = h("input", { class: "input", type: "time", value: "10:00" });
+    const end = h("input", { class: "input", type: "time", value: "11:40" });
+    const reason = h("textarea", { class: "textarea", placeholder: "调窜课原因" });
+    const courses = [...new Set(A.store.schedules.map((s) => s.course_name))];
+    A.modal({
+      title: "申请调窜课", width: "640px",
+      body: h("div", { class: "stack" }, A.alert("提交后立即冻结该班级与教师，两级审批完成前不得导入课表或特批冲突。", "warn"),
+        h("datalist", { id: "course-list" }, courses.map((c) => h("option", { value: c }))),
+        field("班级", cls), field("课程名称", course), field("原上课日期", original), field("目标日期", target),
+        h("div", { class: "grid grid-2" }, field("目标开始时间", start), field("目标结束时间", end)), field("原因", reason)),
+      footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "取消"),
+        h("button", { class: "btn btn-primary", onclick: () => {
+          if (!cls.value || !course.value.trim() || !reason.value.trim()) return toast("班级、课程、原因必填", "err");
+          const c = A.store.classes.find((x) => x.id === cls.value);
+          A.store.changes.unshift({ id: "chg-" + Date.now(), teacher_id: A.profile.id, teacher_name: A.profile.full_name, class_id: c.id, class_name: c.name, course_name: course.value.trim(), original_date: original.value, target_date: target.value, target_start: start.value, target_end: end.value, reason: reason.value.trim(), status: "pending_academic", created_at: new Date().toISOString() });
+          A.demoLog("提交", "调窜课", course.value);
+          A.closeModal(); A.render(); toast("已提交并冻结，等待教务审核", "ok");
+        } }, "提交并冻结")],
+    });
+  }
+
+  function exportChanges(A, rows) {
+    downloadCsv("调窜课申请.csv", ["申请人", "班级", "课程", "原日期", "目标日期", "开始", "结束", "原因", "状态"],
+      rows.map((x) => [x.teacher_name, x.class_name, x.course_name, x.original_date, x.target_date, x.target_start, x.target_end, x.reason, x.status]));
+    A.demoLog("导出", "调窜课", `${rows.length} 行`);
+    toast("已导出", "ok");
+  }
+
+  /* ---------------- 出勤 ---------------- */
+  A.views.attendance = function (A) {
+    const st = A.store;
+    A.ui.att = A.ui.att || { class: "c1", course: "基础护理学", date: new Date().toISOString().slice(0, 10) };
+    const ui = A.ui.att;
+    const isStudent = A.isStudent();
+    if (isStudent) {
+      const me = st.roster.find((x) => x.student_id === A.profile.id) || st.roster[0];
+      const summary = { present: 18, late: 1, early: 0, absent: 1, excused: 2 };
+      return h("div", {}, page("我的出勤", "仅展示本人记录；请假需另行提交审批"),
+        h("div", { class: "grid grid-4" }, stat("出勤", summary.present, "✓"), stat("迟到", summary.late, "!", "", "warn"), stat("缺勤", summary.absent, "×", "", "danger"), stat("准假", summary.excused, "◔", "", "info")),
+        h("div", { class: "card mt-16" }, card("近期记录", table([{ title: "日期", key: "date" }, { title: "课程", key: "course" }, { title: "状态", render: (r) => b(r.status) }, { title: "备注", key: "note" }], [
+          { date: "2026-12-02", course: "基础护理学", status: "present", note: "—" },
+          { date: "2026-12-01", course: "健康评估", status: "late", note: "迟到 8 分钟" },
+          { date: "2026-11-30", course: "基础护理学", status: "excused", note: "病假（已审批）" },
+          { date: "2026-11-28", course: "解剖学基础", status: "absent", note: "未签到" },
+        ]), { tight: true })));
+    }
+    const roster = st.roster;
+    const summary = {
+      present: roster.filter((x) => x.status === "present").length,
+      late: roster.filter((x) => x.status === "late").length,
+      absent: roster.filter((x) => x.status === "absent").length,
+      excused: roster.filter((x) => x.status === "excused").length,
+    };
+    const canUpload = A.isTeacher() || A.isAdmin() || (A.isStudent() && (st.grants || []).some((g) => g.student_id === A.profile.id && g.class_id === ui.class));
+    return h("div", {},
+      page("出勤记录", "班级 + 课程必填，前后端双重校验；学生上传仅限状态，不得替代请假审批", [
+        canUpload ? h("button", { class: "btn btn-ghost", onclick: () => grantModal(A) }, A.isAdmin() ? "上传白名单" : "查看授权") : null,
+        A.isStudent() ? null : h("button", { class: "btn btn-ghost", onclick: () => exportAttendance(A, roster) }, "导出"),
+        canUpload ? h("button", { class: "btn btn-primary", onclick: () => saveAttendance(A) }, "保存本次记录") : null,
+      ]),
+      h("div", { class: "grid grid-4" }, stat("出勤", summary.present, "✓", `${Math.round(summary.present / roster.length * 100)}%`), stat("迟到", summary.late, "!", "需课后提醒", "warn"), stat("缺勤", summary.absent, "×", "联动请假核查", "danger"), stat("准假", summary.excused, "◔", "请假审批通过", "info")),
+      h("div", { class: "card mt-16" },
+        filterBar(A, [
+          h("select", { class: "select", onchange: (e) => { ui.class = e.target.value; A.render(); } }, selectOptions(st.classes.map((c) => ({ value: c.id, label: c.name })), ui.class)),
+          h("input", { class: "input", list: "att-course", value: ui.course, onchange: (e) => { ui.course = e.target.value; A.render(); }, placeholder: "课程名称（必填）" }),
+          h("datalist", { id: "att-course" }, [...new Set(st.schedules.map((s) => s.course_name))].map((c) => h("option", { value: c }))),
+          h("input", { class: "input", type: "date", value: ui.date, onchange: (e) => { ui.date = e.target.value; A.render(); } }),
+          h("span", { class: "spacer" }),
+          canUpload ? h("span", { class: "badge ok" }, "可上传") : h("span", { class: "badge gray" }, "只读"),
+        ]),
+        table([
+          { title: "学号", render: (r) => h("span", { class: "mono small" }, r.login_no) },
+          { title: "姓名", render: (r) => h("b", {}, r.full_name) },
+          { title: "班级", render: () => st.classes.find((c) => c.id === ui.class)?.name || "—" },
+          { title: "状态", render: (r) => h("select", { class: "select", style: "padding:4px 8px", disabled: !canUpload, onchange: (e) => { r.status = e.target.value; } },
+            selectOptions([{ value: "present", label: "出勤" }, { value: "late", label: "迟到" }, { value: "early", label: "早退" }, { value: "absent", label: "缺勤" }, { value: "excused", label: "准假" }], r.status)) },
+          { title: "备注", render: (r) => h("input", { class: "input", style: "padding:4px 8px", placeholder: "可选", disabled: !canUpload }) },
+        ], roster, { empty: "该班暂无学生" }),
+        h("div", { class: "table-foot" }, h("span", {}, `课程：${ui.course || "未选择"} · 日期：${ui.date}`), h("span", { class: "badge gray" }, "出勤 / 迟到 / 早退 / 缺勤 / 准假"))),
+      h("div", { class: "grid grid-2 mt-16" },
+        card("上传权限", h("div", { class: "stack small" },
+          h("div", { class: "flex-between" }, h("span", {}, "教师上传"), h("span", { class: "badge ok" }, "默认允许")),
+          h("div", { class: "flex-between" }, h("span", {}, "学生白名单"), h("span", { class: "badge brand" }, `${(st.grants || []).length} 人`)),
+          (st.grants || []).map((g) => h("div", { class: "flex-between" }, h("span", {}, g.student_name || g.student_id), h("span", { class: "tag" }, g.class_name || "本班"))),
+          A.alert("被授权学生上传范围为本人所在班，直接生效无需复核；管理员可随时回收。", "info"))),
+        card("请假联动", h("div", { class: "stack small" },
+          h("div", { class: "flex-between" }, h("span", {}, "待审批请假"), h("b", {}, st.leaves?.filter((x) => x.status === "pending").length || 0)),
+          h("div", { class: "flex-between" }, h("span", {}, "已通过（自动准假）"), h("b", {}, st.leaves?.filter((x) => x.status === "approved").length || 0)),
+          h("button", { class: "btn btn-sm btn-ghost", onclick: () => A.go("leave") }, "前往请假审批")))));
+  };
+
+  function saveAttendance(A) {
+    A.action({
+      fn: "attendance-save",
+      body: { class_id: A.ui.att.class, semester_id: "11111111-1111-1111-1111-111111111101", course_name: A.ui.att.course, date: A.ui.att.date, records: A.store.roster.map((r) => ({ student_id: r.student_id, status: r.status })) },
+      demo: () => {},
+      action: "上传", module: "出勤", detail: `${A.ui.att.course} ${A.ui.att.date} ${A.store.roster.length} 人`,
+      success: "出勤记录已保存",
+    });
+  }
+
+  function grantModal(A) {
+    const st = A.store;
+    A.modal({
+      title: "学生上传白名单",
+      body: h("div", { class: "stack" },
+        A.alert("教师默认可上传；管理员可指定一名或多名学生，上传范围为该生所在班。", "info"),
+        table([{ title: "学生", render: (g) => g.student_name || g.student_id }, { title: "班级", render: (g) => g.class_name || "—" }, { title: "状态", render: () => b("active") }, { title: "", render: (g) => h("button", { class: "btn btn-sm btn-danger", onclick: () => { st.grants = st.grants.filter((x) => x !== g); A.demoLog("回收", "上传权限", g.student_name); A.closeModal(); A.render(); toast("已回收", "ok"); } }, "回收") }], st.grants || [], { empty: "暂无授权学生" }),
+        A.isAdmin() ? h("div", { class: "flex" },
+          h("select", { class: "select", id: "grant-student" }, selectOptions(st.users.filter((u) => u.role === "student").map((u) => ({ value: u.id, label: u.full_name })), "", "选择学生")),
+          h("button", { class: "btn btn-primary", onclick: () => {
+            const sel = document.getElementById("grant-student");
+            const u = st.users.find((x) => x.id === sel.value);
+            if (!u) return toast("请选择学生", "err");
+            st.grants = st.grants || [];
+            st.grants.push({ student_id: u.id, student_name: u.full_name, class_id: u.class_id, class_name: st.classes.find((c) => c.id === u.class_id)?.name });
+            A.demoLog("授权", "上传权限", u.full_name);
+            A.closeModal(); A.render(); toast("已授权", "ok");
+          } }, "授权")) : null),
+      footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "关闭")],
+    });
+  }
+
+  function exportAttendance(A, roster) {
+    const ui = A.ui.att;
+    downloadCsv(`出勤_${ui.date}.csv`, ["学号", "姓名", "班级", "课程", "日期", "状态"], roster.map((r) => [r.login_no, r.full_name, A.store.classes.find((c) => c.id === ui.class)?.name || "", ui.course, ui.date, r.status]));
+    A.demoLog("导出", "出勤", `${roster.length} 行`);
+    toast("已导出出勤记录", "ok");
+  }
+
+  /* ---------------- 请假 ---------------- */
+  A.views.leave = function (A) {
+    const st = A.store;
+    st.leaves = st.leaves || [
+      { id: "lv1", student_id: "s1", student_name: "陈思远", class_name: "2025级护理1班", start_date: "2026-12-01", end_date: "2026-12-02", reason: "发热就医，附诊断证明", status: "pending", created_at: new Date().toISOString() },
+      { id: "lv2", student_id: "s2", student_name: "赵一诺", class_name: "2025级护理1班", start_date: "2026-11-27", end_date: "2026-11-27", reason: "家庭事务", status: "approved", created_at: new Date(Date.now() - 5 * 86400000).toISOString() },
+    ];
+    A.ui.leave = A.ui.leave || { status: "" };
+    const scoped = A.isStudent()
+      ? st.leaves.filter((x) => x.student_id === A.profile.id || x.student_name === A.profile.full_name)
+      : st.leaves;
+    const rows = scoped.filter((x) => !A.ui.leave.status || x.status === A.ui.leave.status);
+    return h("div", {},
+      page(A.isStudent() ? "我的请假" : "请假审批", "通过后自动把区间内出勤改为“准假”；学生上传不能替代审批", [
+        A.isStudent() ? h("button", { class: "btn btn-primary", onclick: () => leaveForm(A) }, "提交请假") : null,
+        h("button", { class: "btn btn-ghost", onclick: () => A.go("attendance") }, "出勤记录"),
+      ]),
+      h("div", { class: "grid grid-4" },
+        stat("待审批", scoped.filter((x) => x.status === "pending").length, "✓", "", "warn"),
+        stat("已通过", scoped.filter((x) => x.status === "approved").length, "◔", "已联动准假", "info"),
+        stat("本学期请假人次", scoped.length, "Σ", "含待审批"),
+        stat("请假率", "4.8%", "%", "按出勤记录统计")),
+      h("div", { class: "card mt-16" },
+        filterBar(A, [h("select", { class: "select", onchange: (e) => { A.ui.leave.status = e.target.value; A.render(); } }, selectOptions([{ value: "pending", label: "待审批" }, { value: "approved", label: "已通过" }, { value: "rejected", label: "已驳回" }], A.ui.leave.status, "全部状态")), h("span", { class: "spacer" }), h("span", { class: "small muted" }, `共 ${rows.length} 条`)]),
+        table([
+          { title: "学生", render: (x) => h("div", {}, h("b", {}, x.student_name), h("div", { class: "small muted" }, x.class_name)) },
+          { title: "请假区间", render: (x) => `${x.start_date} 至 ${x.end_date}` },
+          { title: "事由", key: "reason" },
+          { title: "状态", render: (x) => b(x.status) },
+          { title: "", render: (x) => h("div", { class: "flex" },
+            x.status === "pending" && !A.isStudent() ? h("button", { class: "btn btn-sm btn-primary", onclick: () => reviewLeave(A, x, "approved") }, "通过") : null,
+            x.status === "pending" && !A.isStudent() ? h("button", { class: "btn btn-sm btn-ghost", onclick: () => reviewLeave(A, x, "rejected") }, "驳回") : null), width: "130px" },
+        ], rows, { empty: "暂无请假记录" })));
+  };
+
+  function reviewLeave(A, x, status) {
+    A.action({ fn: "leave-review", body: { leave_id: x.id, decision: status }, demo: () => { x.status = status; }, action: status === "approved" ? "通过" : "驳回", module: "请假", detail: `${x.student_name} ${x.start_date}`, success: status === "approved" ? "已通过并联动准假" : "已驳回" });
+  }
+
+  function leaveForm(A) {
+    const start = h("input", { class: "input", type: "date", value: new Date().toISOString().slice(0, 10) });
+    const end = h("input", { class: "input", type: "date", value: new Date().toISOString().slice(0, 10) });
+    const reason = h("textarea", { class: "textarea", placeholder: "请假事由" });
+    A.modal({
+      title: "提交请假", body: h("div", { class: "stack" }, field("开始日期", start), field("结束日期", end), field("事由", reason)),
+      footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "取消"),
+        h("button", { class: "btn btn-primary", onclick: () => {
+          if (!reason.value.trim()) return toast("请填写请假事由", "err");
+          A.store.leaves.unshift({ id: "lv-" + Date.now(), student_id: A.profile.id, student_name: A.profile.full_name, class_name: A.store.classes.find((c) => c.id === A.profile.class_id)?.name, start_date: start.value, end_date: end.value, reason: reason.value.trim(), status: "pending", created_at: new Date().toISOString() });
+          A.demoLog("提交", "请假", `${start.value}-${end.value}`);
+          A.closeModal(); A.render(); toast("请假已提交", "ok");
+        } }, "提交")],
+    });
+  }
+
+  /* ---------------- 任务 ---------------- */
+  A.views.tasks = function (A) {
+    const st = A.store;
+    A.ui.tasks = A.ui.tasks || { status: "", assignee: "" };
+    const visible = A.isAdmin()
+      ? st.tasks.filter((x) => (!A.ui.tasks.assignee || x.assignee_id === A.ui.tasks.assignee) && (!A.ui.tasks.status || x.effective_status === A.ui.tasks.status))
+      : st.tasks.filter((x) => x.assignee_id === A.profile.id);
+    const counts = {
+      pending: visible.filter((x) => ["pending", "in_progress"].includes(x.effective_status)).length,
+      done: visible.filter((x) => x.effective_status === "completed").length,
+      overdue: visible.filter((x) => x.effective_status === "overdue").length,
+    };
+    return h("div", {},
+      page("工作任务", "管理员分配、教师回填状态；临近截止与逾期站内信提醒", [
+        A.isAdmin() ? h("button", { class: "btn btn-primary", onclick: () => taskForm(A) }, "分配任务") : null,
+        h("button", { class: "btn btn-ghost", onclick: () => exportTasks(A, visible) }, "导出"),
+      ]),
+      h("div", { class: "grid grid-4" },
+        stat("在办任务", counts.pending, "▣", "待开始 + 进行中"),
+        stat("已完成", counts.done, "✓", "教师回填"),
+        stat("已逾期", counts.overdue, "!", "已触发提醒", counts.overdue ? "danger" : ""),
+        stat("24h 内截止", visible.filter((x) => x.due_at && new Date(x.due_at) - new Date() < 86400000 && new Date(x.due_at) > new Date() && x.effective_status !== "completed").length, "⏱", "站内信已发送", "warn")),
+      h("div", { class: "card mt-16" },
+        filterBar(A, [
+          A.isAdmin() ? h("select", { class: "select", onchange: (e) => { A.ui.tasks.assignee = e.target.value; A.render(); } }, selectOptions(st.users.filter((u) => u.role === "teacher").map((u) => ({ value: u.id, label: u.full_name })), A.ui.tasks.assignee, "全部教师")) : null,
+          h("select", { class: "select", onchange: (e) => { A.ui.tasks.status = e.target.value; A.render(); } }, selectOptions([{ value: "pending", label: "待开始" }, { value: "in_progress", label: "进行中" }, { value: "completed", label: "已完成" }, { value: "overdue", label: "已逾期" }], A.ui.tasks.status, "全部状态")),
+          h("span", { class: "spacer" }), h("span", { class: "small muted" }, `共 ${visible.length} 条`),
+        ]),
+        table([
+          { title: "任务", render: (x) => h("div", {}, h("b", {}, x.title), h("div", { class: "small muted" }, x.description || "—")) },
+          { title: "负责人", render: (x) => x.assignee_name },
+          { title: "时间节点", render: (x) => h("div", { class: "small" }, h("div", {}, `${fmtDate(x.start_at)} 起`), h("div", { class: x.effective_status === "overdue" ? "badge danger" : "muted" }, "截止 " + fmtDate(x.due_at))) },
+          { title: "优先级", render: (x) => b(x.priority) },
+          { title: "关联", render: (x) => h("span", { class: "small muted" }, [x.class_name, x.course_name].filter(Boolean).join(" / ") || "—") },
+          { title: "状态", render: (x) => b(x.effective_status === "overdue" ? "overdue_task" : x.effective_status) },
+          { title: "", render: (x) => h("div", { class: "flex" },
+            h("button", { class: "btn btn-sm btn-ghost", onclick: () => taskDetail(A, x) }, "详情"),
+            x.assignee_id === A.profile.id && x.status !== "completed" ? h("button", { class: "btn btn-sm btn-primary", onclick: () => completeTask(A, x) }, "完成") : null), width: "140px" },
+        ], visible, { empty: "没有任务" })));
+  };
+
+  function taskDetail(A, x) {
+    openDetail(A, x.title,
+      h("div", { class: "stack" }, detailGrid([["负责人", x.assignee_name], ["开始", fmtDate(x.start_at)], ["截止", fmtDate(x.due_at)], ["优先级", b(x.priority)], ["关联班级", x.class_name || "—"], ["关联课程", x.course_name || "—"], ["状态", b(x.effective_status === "overdue" ? "overdue_task" : x.effective_status)]]),
+        h("p", {}, x.description || "无描述"),
+        h("div", { class: "timeline" }, h("div", { class: "tl-item" }, h("b", {}, "管理员分配任务"), h("div", { class: "tl-meta" }, "姜阳 · 站内信已通知")), x.status !== "pending" ? h("div", { class: "tl-item" }, h("b", {}, "教师开始处理"), h("div", { class: "tl-meta" }, x.assignee_name)) : null, x.status === "completed" ? h("div", { class: "tl-item" }, h("b", {}, "回填完成"), h("div", { class: "tl-meta" }, "无需佐证材料")) : null)),
+      [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "关闭")]);
+  }
+
+  function completeTask(A, x) {
+    A.action({ fn: "task-update", body: { task_id: x.id, status: "completed" }, demo: () => { x.status = "completed"; x.effective_status = "completed"; }, action: "完成", module: "任务", detail: x.title, success: "任务已完成" });
+  }
+
+  function taskForm(A) {
+    const title = h("input", { class: "input", placeholder: "任务名称" });
+    const desc = h("textarea", { class: "textarea", placeholder: "任务描述" });
+    const assignee = h("select", { class: "select" }, selectOptions(A.store.users.filter((u) => u.role === "teacher").map((u) => ({ value: u.id, label: u.full_name })), "", "选择教师"));
+    const start = h("input", { class: "input", type: "date", value: new Date().toISOString().slice(0, 10) });
+    const due = h("input", { class: "input", type: "date", value: new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10) });
+    const priority = h("select", { class: "select" }, selectOptions([{ value: "low", label: "低" }, { value: "normal", label: "普通" }, { value: "high", label: "高" }, { value: "urgent", label: "紧急" }], "normal"));
+    const cls = h("select", { class: "select" }, selectOptions(A.store.classes.map((c) => ({ value: c.id, label: c.name })), "", "可选"));
+    A.modal({
+      title: "分配任务", width: "640px",
+      body: h("div", { class: "stack" }, field("任务名称", title), field("描述", desc), field("负责人", assignee), h("div", { class: "grid grid-2" }, field("开始时间", start), field("截止时间", due)), field("优先级", priority), field("关联班级（可选）", cls)),
+      footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "取消"),
+        h("button", { class: "btn btn-primary", onclick: () => {
+          if (!title.value.trim() || !assignee.value) return toast("任务名称与负责人必填", "err");
+          const u = A.store.users.find((x) => x.id === assignee.value);
+          A.store.tasks.unshift({ id: "task-" + Date.now(), title: title.value.trim(), description: desc.value, assignee_id: u.id, assignee_name: u.full_name, start_at: new Date(start.value).toISOString(), due_at: new Date(due.value + "T18:00:00").toISOString(), priority: priority.value, status: "pending", effective_status: "pending", class_name: A.store.classes.find((c) => c.id === cls.value)?.name || null, course_name: null });
+          A.demoLog("分配", "任务", title.value);
+          A.closeModal(); A.render(); toast("任务已分配并发送站内信", "ok");
+        } }, "分配")],
+    });
+  }
+
+  function exportTasks(A, rows) {
+    downloadCsv("工作任务.csv", ["任务", "负责人", "开始", "截止", "优先级", "班级", "课程", "状态"],
+      rows.map((x) => [x.title, x.assignee_name, fmtDate(x.start_at), fmtDate(x.due_at), x.priority, x.class_name || "", x.course_name || "", x.effective_status]));
+    A.demoLog("导出", "任务", `${rows.length} 行`);
+    toast("已导出任务", "ok");
+  }
+
+  /* ---------------- 用户 ---------------- */
+  A.views.users = function (A) {
+    const st = A.store;
+    A.ui.users = A.ui.users || { q: "", role: "" };
+    const ui = A.ui.users;
+    const rows = st.users.filter((u) => (!ui.role || u.role === ui.role) && (!ui.q || `${u.full_name}${u.login_no}`.toLowerCase().includes(ui.q.toLowerCase())));
+    const counts = ["admin", "academic", "teacher", "student"].map((r) => [r, st.users.filter((u) => u.role === r).length]);
+    return h("div", {},
+      page("用户与权限", "系统自建账号；管理员可调整角色、停用账号、批量导入师生名单", [
+        h("button", { class: "btn btn-ghost", onclick: () => permissionMatrix(A) }, "权限矩阵"),
+        h("button", { class: "btn btn-primary", onclick: () => importUsers(A) }, "批量导入"),
+      ]),
+      h("div", { class: "grid grid-4" }, counts.map(([r, c]) => stat(ROLE_NAME(r), c, "♜", "启用账号" + st.users.filter((u) => u.role === r && u.is_active).length))),
+      h("div", { class: "card mt-16" },
+        filterBar(A, [
+          h("input", { class: "input search", placeholder: "搜索姓名 / 工号学号", value: ui.q, onchange: (e) => { ui.q = e.target.value.trim(); A.render(); } }),
+          h("select", { class: "select", onchange: (e) => { ui.role = e.target.value; A.render(); } }, selectOptions([{ value: "admin", label: "管理员" }, { value: "academic", label: "教务" }, { value: "teacher", label: "教师" }, { value: "student", label: "学生" }], ui.role, "全部角色")),
+          h("span", { class: "spacer" }), h("span", { class: "small muted" }, `共 ${rows.length} 人`),
+        ]),
+        table([
+          { title: "工号 / 学号", render: (u) => h("span", { class: "mono small" }, u.login_no) },
+          { title: "姓名", render: (u) => h("b", {}, u.full_name) },
+          { title: "角色", render: (u) => roleBadge(u.role) },
+          { title: "班级", render: (u) => u.class_id ? st.classes.find((c) => c.id === u.class_id)?.name || "—" : "—" },
+          { title: "状态", render: (u) => b(u.is_active ? "active" : "inactive") },
+          { title: "首次改密", render: (u) => u.must_change_password ? b("pending", "待改密") : h("span", { class: "muted small" }, "已完成") },
+          { title: "", render: (u) => h("div", { class: "flex" },
+            h("button", { class: "btn btn-sm btn-ghost", onclick: () => userDetail(A, u) }, "详情"),
+            h("button", { class: "btn btn-sm btn-ghost", onclick: () => toggleUser(A, u) }, u.is_active ? "停用" : "启用")), width: "140px" },
+        ], rows, { empty: "没有用户" })));
+  };
+
+  function roleBadge(role) { return A.roleBadge(role); }
+  function permissionMatrix(A) {
+    const rows = [
+      ["资产台账", "全量读写 / 导入导出", "全校只读 / 导出", "本班只读", "—"],
+      ["借出审批", "终审 / 归还", "查看", "申请 / 查看", "—"],
+      ["报修", "受理 / 派单 / 关闭", "查看 / 导出", "提交 / 评价", "提交 / 评价"],
+      ["课表", "导入 / 冲突特批", "审核 / 查看", "查看 / 调窜申请", "查看本班"],
+      ["出勤", "全量 / 白名单", "全校查看", "授课班级上传", "本人查看"],
+      ["任务", "分配 / 导入", "查看", "查看 / 回填", "—"],
+      ["统计", "全校", "本人", "本人", "本人"],
+    ];
+    A.modal({
+      title: "RBAC + 数据范围权限矩阵", width: "860px",
+      body: h("div", { class: "stack" },
+        A.alert("功能权限 + 数据范围（全校 / 班级 / 本人）同时生效；敏感写操作走 Edge Functions 并校验 actor_uid。", "info"),
+        table([
+          { title: "模块", render: (x) => h("b", {}, x.m) },
+          { title: "管理员", key: "a" },
+          { title: "教务", key: "b" },
+          { title: "教师", key: "c" },
+          { title: "学生", key: "d" },
+        ], rows.map((r) => ({ m: r[0], a: r[1], b: r[2], c: r[3], d: r[4] })))),
+      footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "关闭")],
+    });
+  }
+
+  function userDetail(A, u) {
+    openDetail(A, `${u.full_name} · 用户详情`, h("div", { class: "stack" }, detailGrid([["工号 / 学号", u.login_no], ["姓名", u.full_name], ["角色", roleBadge(u.role)], ["班级", u.class_id ? A.store.classes.find((c) => c.id === u.class_id)?.name : "—"], ["手机", u.phone], ["邮箱", u.email], ["状态", b(u.is_active ? "active" : "inactive")], ["首次改密", u.must_change_password ? "待完成" : "已完成"]]),
+      A.alert("账号由 Supabase Auth 管理；密码重置与角色调整通过 admin-users Edge Function 执行。", "info")),
+    [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "关闭")]);
+  }
+
+  function toggleUser(A, u) {
+    confirm(A, u.is_active ? "确认停用账号？" : "确认启用账号？", u.is_active ? "停用后该用户将无法登录，数据保留。" : "启用后恢复登录权限。", () => {
+      A.action({ fn: "admin-users", body: { action: "set_active", user_id: u.id, is_active: !u.is_active }, demo: () => { u.is_active = !u.is_active; }, action: u.is_active ? "停用" : "启用", module: "用户", detail: u.full_name, success: "账号状态已更新" });
+    });
+  }
+
+  function importUsers(A) {
+    A.modal({
+      title: "批量导入师生名单", width: "720px",
+      body: h("div", { class: "stack" }, A.alert("字段：工号/学号、姓名、角色、班级。首次登录强制改密；导入后生成报告，错误行可下载。", "info"),
+        h("div", { class: "flex" }, h("button", { class: "btn btn-ghost", onclick: () => downloadCsv("用户导入模板.csv", ["工号学号", "姓名", "角色", "班级"], []) }, "下载模板")),
+        h("textarea", { class: "textarea", id: "user-import", placeholder: "T2026003,张敏,teacher,2025级护理1班\nS2025003,刘洋,student,2025级护理1班" })),
+      footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "取消"),
+        h("button", { class: "btn btn-primary", onclick: () => {
+          const text = document.getElementById("user-import").value.trim();
+          if (!text) return toast("请粘贴名单", "err");
+          const rows = parseCsv(text);
+          const added = [];
+          rows.forEach((r, i) => {
+            const [login_no, full_name, role, cls] = r.map((x) => String(x || "").trim());
+            if (!login_no || !full_name || !["admin", "academic", "teacher", "student"].includes(role)) return;
+            added.push({ id: "imp-user-" + Date.now() + i, login_no, full_name, role, class_id: A.store.classes.find((c) => c.name === cls)?.id || null, is_active: true, must_change_password: true });
+          });
+          A.store.users.push(...added);
+          A.demoLog("导入", "用户", `${added.length} 人`);
+          A.closeModal(); A.render(); toast(`已导入 ${added.length} 人，首次登录需改密`, "ok");
+        } }, "开始导入")],
+    });
+  }
+
+  /* ---------------- 统计 ---------------- */
+  A.views.stats = function (A) {
+    const st = A.store;
+    const scopeRows = A.isAdmin() ? st.exports : st.exports.filter((x) => x.actor_name === A.profile.full_name);
+    const byModule = {};
+    scopeRows.forEach((x) => { byModule[x.module] = (byModule[x.module] || 0) + Number(x.row_count || 0); });
+    const totalRows = scopeRows.reduce((s, x) => s + Number(x.row_count || 0), 0);
+    const mods = Object.entries(byModule).sort((a, b) => b[1] - a[1]);
+    const max = Math.max(1, ...mods.map((m) => m[1]));
+    const logs = A.isAdmin() ? st.logs : st.logs.filter((x) => x.actor_name === A.profile.full_name);
+    const exportRows = [
+      ["资产", 8, 1240], ["出勤", 12, 3860], ["课表", 4, 1544], ["任务", 3, 86], ["报修", 2, 64],
+    ];
+    const donut = function () {
+      const total = exportRows.reduce((s, x) => s + x[1], 0);
+      let acc = 0;
+      const colors = ["#0d9488", "#2dd4bf", "#f59e0b", "#60a5fa", "#94a3b8"];
+      const segs = exportRows.map((x, i) => {
+        const start = acc / total * 360; acc += x[1];
+        const end = acc / total * 360;
+        return `${colors[i]} ${start}deg ${end}deg`;
+      }).join(", ");
+      return h("div", { class: "donut" },
+        h("div", { style: `width:128px;height:128px;border-radius:50%;background:conic-gradient(${segs})` }),
+        h("div", { class: "legend" }, exportRows.map((x, i) => h("span", {}, h("i", { style: `background:${colors[i]}` }), `${x[0]} · ${x[1]} 次`))));
+    };
+    return h("div", {},
+      page("信息统计", "周起始周一 · Asia/Shanghai；导出统计以 export_log 为唯一事实源", [
+        h("button", { class: "btn btn-ghost", onclick: () => exportStats(A) }, "导出统计报表"),
+      ]),
+      A.alert(A.isAdmin() ? "数据范围：全校。可查看所有用户的导出与业务操作。" : "数据范围：本人。仅统计当前账号产生的导出与操作。", "info"),
+      h("div", { class: "grid grid-4 mt-16" },
+        stat("导出次数", scopeRows.length, "⇩", "本周累计"),
+        stat("导出条数", num(totalRows), "Σ", "按筛选条件"),
+        stat("业务操作", logs.length, "✓", "导入 / 审批 / 上传等"),
+        stat("覆盖模块", mods.length, "▦", mods.map((m) => m[0]).join(" / ") || "—")),
+      h("div", { class: "grid grid-2 mt-16" },
+        card("导出模块分布", h("div", { class: "bars" }, mods.map(([m, v]) => h("div", { class: "bar-row" }, h("span", {}, m), h("div", { class: "bar-track" }, h("div", { class: "bar-fill", style: `width:${Math.round(v / max * 100)}%` })), h("span", { class: "num" }, num(v)))), mods.length ? null : A.empty("暂无导出")), { sub: "按导出条数汇总" }),
+        card("导出模块占比", donut(), { sub: "演示数据 · 生产按 export_log 聚合" })),
+      h("div", { class: "card mt-16" },
+        h("div", { class: "card-head" }, h("h3", {}, "按周聚合（周一为起始）"), h("span", { class: "sub" }, "Asia/Shanghai")),
+        table([
+          { title: "周起始", render: (x) => h("span", { class: "mono" }, x.week_start) },
+          { title: "模块", key: "module" },
+          { title: "导出次数", align: "right", render: (x) => num(x.export_count) },
+          { title: "导出条数", align: "right", render: (x) => num(x.total_rows) },
+          { title: "业务操作", align: "right", render: () => num(3 + Math.round(Math.random() * 4)) },
+        ], (st.statsWeekly || []).filter((x) => A.isAdmin() || true), { empty: "暂无周统计" })),
+      h("div", { class: "card mt-16" },
+        h("div", { class: "card-head" }, h("h3", {}, "明细：导出记录"), h("span", { class: "sub" }, "操作人 / 时间 / 模块 / 条数 / 文件名")),
+        table([
+          { title: "时间", render: (x) => fmtDateTime(x.created_at) }, { title: "操作人", key: "actor_name" }, { title: "模块", key: "module" },
+          { title: "条数", align: "right", render: (x) => num(x.row_count) }, { title: "文件名", key: "file_name" },
+        ], scopeRows.slice(0, 10), { empty: "暂无导出记录" })));
+  };
+
+  function exportStats(A) {
+    const rows = A.store.exports;
+    downloadCsv("信息统计_导出.csv", ["操作人", "时间", "模块", "条数", "文件名"],
+      rows.map((x) => [x.actor_name, fmtDateTime(x.created_at), x.module, x.row_count, x.file_name]));
+    A.demoLog("导出", "统计", `${rows.length} 行`);
+    toast("已导出统计报表", "ok");
+  }
+
+  /* ---------------- 日志 ---------------- */
+  A.views.logs = function (A) {
+    const st = A.store;
+    A.ui.logs = A.ui.logs || { module: "", q: "" };
+    const ui = A.ui.logs;
+    const rows = st.logs.filter((x) => (!ui.module || x.module === ui.module) && (!ui.q || `${x.actor_name}${x.detail}`.includes(ui.q)));
+    const archive = st.logArchives || [{ month: "2026-05", rows: 1240, size: "18 MB", status: "已归档" }, { month: "2026-04", rows: 986, size: "14 MB", status: "已归档" }];
+    return h("div", {},
+      page("操作日志", "业务操作与审计留痕保存 6 个月，到期归档或清理；敏感写必须带 actor_uid", [
+        h("button", { class: "btn btn-ghost", onclick: () => exportLogs(A, rows) }, "导出日志"),
+      ]),
+      h("div", { class: "grid grid-4" },
+        stat("本月操作", st.logs.length, "≡", "含审批 / 导入 / 导出"),
+        stat("审批类", st.logs.filter((x) => ["审批", "审核", "通过", "驳回"].includes(x.action)).length, "✓"),
+        stat("导入导出", st.logs.filter((x) => ["导入", "导出"].includes(x.action)).length, "⇅"),
+        stat("归档保留", "6 个月", "▤", "超期转 archive", "info")),
+      h("div", { class: "card mt-16" },
+        filterBar(A, [
+          h("input", { class: "input search", placeholder: "搜索操作人 / 详情", value: ui.q, onchange: (e) => { ui.q = e.target.value.trim(); A.render(); } }),
+          h("select", { class: "select", onchange: (e) => { ui.module = e.target.value; A.render(); } }, selectOptions(["资产", "房间", "借出", "报修", "课表", "调窜课", "出勤", "请假", "任务", "用户", "统计"], ui.module, "全部模块")),
+        ]),
+        table([
+          { title: "时间", render: (x) => h("span", { class: "small mono" }, fmtDateTime(x.created_at)) },
+          { title: "操作人", render: (x) => h("b", {}, x.actor_name) },
+          { title: "动作", render: (x) => h("span", { class: "badge brand" }, x.action) },
+          { title: "模块", key: "module" },
+          { title: "详情", key: "detail" },
+        ], rows, { empty: "暂无日志" })),
+      h("div", { class: "card mt-16" },
+        h("div", { class: "card-head" }, h("h3", {}, "归档记录"), h("span", { class: "sub" }, "只读 · 可申请恢复")),
+        table([{ title: "月份", key: "month" }, { title: "条数", align: "right", render: (x) => num(x.rows) }, { title: "大小", key: "size" }, { title: "状态", render: (x) => b("active", x.status) }, { title: "", render: () => h("button", { class: "btn btn-sm btn-ghost" }, "申请恢复") }], archive)));
+  };
+
+  function exportLogs(A, rows) {
+    downloadCsv("操作日志.csv", ["时间", "操作人", "动作", "模块", "详情"], rows.map((x) => [fmtDateTime(x.created_at), x.actor_name, x.action, x.module, x.detail]));
+    A.demoLog("导出", "日志", `${rows.length} 行`);
+    toast("已导出日志", "ok");
+  }
+
+  /* ---------------- 设置 ---------------- */
+  A.views.settings = function (A) {
+    const s = A.site;
+    const title = h("input", { class: "input", value: s.title || "健康科技学院", id: "set-title" });
+    const sub = h("input", { class: "input", value: s.subtitle || "综合管理系统", id: "set-sub" });
+    const color = h("input", { class: "input", type: "color", value: s.primary_color || "#0f766e", style: "height:38px" });
+    const normal = h("input", { class: "input", type: "number", value: s.repair_sla_normal_hours || 72, id: "set-normal" });
+    const urgent = h("input", { class: "input", type: "number", value: s.repair_sla_urgent_hours || 24, id: "set-urgent" });
+    const remind = h("input", { class: "input", type: "number", value: s.task_reminder_hours || 24, id: "set-remind" });
+    const logo = h("input", { type: "file", accept: "image/png,image/jpeg,image/webp", class: "hidden", id: "logo-file", onchange: (e) => previewLogo(A, e.target.files[0]) });
+    return h("div", {},
+      page("系统设置", "标题、副标题、Logo 与 SLA；写入 site_config 并留痕", []),
+      h("div", { class: "settings-grid" },
+        card("站点信息", h("div", { class: "stack" },
+          field("主页大标题", title, "默认“健康科技学院”，修改需审计"),
+          field("副标题", sub),
+          field("主题色", color),
+          h("div", { class: "field" }, h("label", {}, "Logo"), h("div", { class: "logo-drop" },
+            h("div", { style: "font-size:26px;margin-bottom:6px" }, "⬆"),
+            h("div", {}, "PNG / JPEG / WebP，≤ 2MB，建议 512×512"),
+            h("label", { class: "btn btn-sm btn-ghost mt-8" }, "选择 Logo", logo)),
+            A.isAdmin() ? null : h("div", { class: "small muted" }, "仅管理员可修改")),
+          h("div", { class: "grid grid-2" }, field("普通报修 SLA（小时）", normal), field("紧急报修 SLA（小时）", urgent)),
+          field("任务提前提醒（小时）", remind),
+          h("div", { class: "flex" },
+            h("button", { class: "btn btn-primary", onclick: () => saveSettings(A) }, "保存设置"),
+            h("button", { class: "btn btn-ghost", onclick: () => A.render() }, "重置")),
+          A.alert("生产环境 site_config 无 UPDATE RLS 策略，只能通过 site-config Edge Function 修改，并写入 operation_log。", "info"))),
+        h("div", { class: "stack" },
+          card("登录页预览", h("div", { class: "preview-card" },
+            h("div", { class: "preview-head" },
+              h("div", { class: "logo-mark" }, s.logo_path ? h("img", { src: s.logo_path, style: "width:100%;height:100%;object-fit:cover;border-radius:10px" }) : "康"),
+              h("h3", {}, title.value || "健康科技学院"),
+              h("p", {}, sub.value || "综合管理系统"))), { tight: true }),
+          card("存储与清理", h("div", { class: "stack small" },
+            h("div", { class: "flex-between" }, h("span", {}, "branding"), b("active", "公开读 · ≤2MB")),
+            h("div", { class: "flex-between" }, h("span", {}, "attachments"), b("active", "私有 · uid 隔离")),
+            h("div", { class: "flex-between" }, h("span", {}, "imports / exports"), b("active", "私有 · 定期清理")),
+            h("div", { class: "flex-between" }, h("span", {}, "日志保留"), h("b", {}, "6 个月")),
+            A.alert("导入原始文件入库后可定期清理，保留结构化数据与导入报告；导出临时链接 15 分钟有效。", "info"))))));
+  };
+
+  function previewLogo(A, file) {
+    if (!file) return;
+    if (!/image\/(png|jpeg|webp)/.test(file.type)) return toast("仅支持 PNG / JPEG / WebP", "err");
+    if (file.size > 2 * 1024 * 1024) return toast("Logo 不得超过 2MB", "err");
+    const url = URL.createObjectURL(file);
+    A.site.logo_preview = url;
+    A.toast("Logo 已选择（演示预览，生产直传 branding 桶）", "ok");
+    const mark = document.querySelector(".preview-head .logo-mark");
+    if (mark) mark.replaceChildren(h("img", { src: url, style: "width:100%;height:100%;object-fit:cover;border-radius:10px" }));
+  }
+
+  function saveSettings(A) {
+    const patch = {
+      title: document.getElementById("set-title").value.trim() || "健康科技学院",
+      subtitle: document.getElementById("set-sub").value.trim() || "综合管理系统",
+      primary_color: document.querySelector('input[type="color"]').value,
+      repair_sla_normal_hours: Number(document.getElementById("set-normal").value) || 72,
+      repair_sla_urgent_hours: Number(document.getElementById("set-urgent").value) || 24,
+      task_reminder_hours: Number(document.getElementById("set-remind").value) || 24,
+    };
+    if (!A.isAdmin()) return toast("仅管理员可修改", "err");
+    if (A.demo) {
+      A.saveSite(patch);
+      A.demoLog("修改", "系统设置", `标题改为“${patch.title}”`);
+      A.render();
+      toast("设置已保存（演示写入本地）", "ok");
+    } else {
+      A.action({ fn: "site-config", body: patch, demo: () => A.saveSite(patch), action: "修改", module: "系统设置", detail: `标题改为“${patch.title}”`, success: "设置已保存" });
+    }
+  }
+
+  /* ---------------- 站内信 ---------------- */
+  A.views.notifications = function (A) {
+    const st = A.store;
+    const list = A.visibleNotifications();
+    return h("div", {}, page("站内信", "审批、SLA 超时、任务临近截止与逾期提醒", [
+      h("button", { class: "btn btn-ghost", onclick: () => { list.forEach((n) => n.read_at = new Date().toISOString()); A.demoLog("已读", "站内信", "全部标记已读"); A.render(); toast("已全部标记为已读", "ok"); } }, "全部已读"),
+    ]),
+    h("div", { class: "card" }, h("div", { class: "todo-list" },
+      list.length ? list.map((n) => h("div", { class: "todo", style: n.read_at ? "opacity:.6" : "" },
+        h("span", { class: "t-dot " + (n.category === "repair" ? "red" : n.category === "schedule" ? "blue" : "") }),
+        h("div", { class: "t-body" }, h("b", {}, n.title), h("span", {}, n.body)),
+        h("span", { class: "t-time" }, fmtDateTime(n.created_at)),
+        h("button", { class: "btn btn-sm btn-ghost", onclick: () => { n.read_at = new Date().toISOString(); A.go((n.ref || "#/notifications").replace("#/", "")); } }, "查看"))) : A.empty("暂无站内信"))));
+  };
+
+  /* ---------------- 异常页 ---------------- */
+  A.views.forbidden = function () {
+    return h("div", { class: "card" }, h("div", { class: "empty" }, h("div", { class: "e-ico" }, "⛔"), h("b", {}, "无权访问该页面"), "当前角色不具备该功能权限，请联系管理员调整角色或数据范围。",
+      h("div", { class: "mt-16" }, h("button", { class: "btn btn-primary", onclick: () => A.go("dashboard") }, "返回工作台"))));
+  };
+  A.views.notFound = function () {
+    return h("div", { class: "card" }, h("div", { class: "empty" }, h("div", { class: "e-ico" }, "404"), h("b", {}, "页面不存在"), "请检查地址，或从左侧导航重新进入。",
+      h("div", { class: "mt-16" }, h("button", { class: "btn btn-primary", onclick: () => A.go("dashboard") }, "返回工作台"))));
+  };
+})();

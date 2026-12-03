@@ -1,0 +1,87 @@
+# Supabase 本地/远端项目配置（CLI 使用）
+# 初始化：supabase init 后可用本文件覆盖；或直接 supabase link --project-ref <ref>
+project_id = "health-tech-college"
+
+[api]
+enabled = true
+port = 54321
+schemas = ["public", "graphql_public"]
+extra_search_path = ["public", "extensions"]
+max_rows = 1000
+
+[db]
+port = 54322
+shadow_port = 54320
+major_version = 15
+
+[realtime]
+enabled = true
+
+[storage]
+enabled = true
+# 与 Supabase 免费/低配单文件上限保持一致；超出时前端提示压缩或分片
+file_size_limit = "50MiB"
+
+[auth]
+enabled = true
+site_url = "http://localhost:3000"
+additional_redirect_urls = ["https://localhost:3000"]
+jwt_expiry = 3600
+enable_refresh_token_rotation = true
+refresh_token_reuse_interval = 10
+enable_signup = false
+
+[auth.email]
+enable_signup = false
+double_confirm_changes = true
+enable_confirmations = false
+
+# bootstrap 首次创建管理员时没有 JWT，必须关闭网关校验；
+# 函数内部用 BOOTSTRAP_SECRET + “系统无 admin”双重限制。
+[functions.admin-users]
+verify_jwt = false
+
+[functions.import-assets]
+verify_jwt = true
+
+[functions.schedule-import]
+verify_jwt = true
+
+[functions.schedule-conflict-review]
+verify_jwt = true
+
+[functions.schedule-change-review]
+verify_jwt = true
+
+[functions.asset-loan-decide]
+verify_jwt = true
+
+[functions.asset-repair-action]
+verify_jwt = true
+
+[functions.room-admin]
+verify_jwt = true
+
+[functions.attendance-save]
+verify_jwt = true
+
+[functions.leave-review]
+verify_jwt = true
+
+[functions.upload-grant]
+verify_jwt = true
+
+[functions.task-assign]
+verify_jwt = true
+
+[functions.task-update]
+verify_jwt = true
+
+[functions.export-job]
+verify_jwt = true
+
+[functions.site-config]
+verify_jwt = true
+
+[functions.cron-maintenance]
+verify_jwt = true

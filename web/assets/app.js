@@ -1,0 +1,678 @@
+/* 健康科技学院综合管理系统 · 前端骨架
+   原生 ES Module 风格（无构建步骤），Hash 路由，Supabase 直连 + Edge Functions。
+   演示模式不依赖网络，可在 GitHub Pages 直接运行。 */
+(function () {
+  "use strict";
+
+  const CFG = Object.assign({
+    SUPABASE_URL: "",
+    SUPABASE_ANON_KEY: "",
+    AUTH_EMAIL_DOMAIN: "health.local",
+    DEMO: true,
+    BRAND_TITLE: "健康科技学院",
+    BRAND_SUBTITLE: "综合管理系统",
+  }, window.APP_CONFIG || {});
+
+  const clone = (v) => (typeof structuredClone === "function" ? structuredClone(v) : JSON.parse(JSON.stringify(v)));
+
+  const ROLE_NAMES = { admin: "管理员", academic: "教务", teacher: "教师", student: "学生" };
+  const ROLE_TONES = { admin: "brand", academic: "info", teacher: "ok", student: "gray" };
+
+  const ACCESS = {
+    admin: ["dashboard", "assets", "rooms", "loans", "repairs", "schedule", "changes", "attendance", "leave", "tasks", "users", "stats", "logs", "notifications", "settings"],
+    academic: ["dashboard", "assets", "rooms", "loans", "repairs", "schedule", "changes", "attendance", "leave", "tasks", "stats", "logs", "notifications"],
+    teacher: ["dashboard", "assets", "rooms", "loans", "repairs", "schedule", "changes", "attendance", "leave", "tasks", "stats", "notifications"],
+    student: ["dashboard", "schedule", "attendance", "leave", "notifications"],
+  };
+
+  const NAV = [
+    { title: "概览", items: [{ id: "dashboard", label: "工作台", icon: "⌂" }] },
+    {
+      title: "资产与耗材", items: [
+        { id: "assets", label: "资产台账", icon: "▦" },
+        { id: "rooms", label: "房间视图", icon: "⬡" },
+        { id: "loans", label: "借出与归还", icon: "⇄" },
+        { id: "repairs", label: "报修工单", icon: "⚑" },
+      ],
+    },
+    {
+      title: "教学运行", items: [
+        { id: "schedule", label: "课表", icon: "▤" },
+        { id: "changes", label: "调窜课", icon: "⇆" },
+        { id: "attendance", label: "出勤记录", icon: "◔" },
+        { id: "leave", label: "请假审批", icon: "✓" },
+      ],
+    },
+    {
+      title: "协同与统计", items: [
+        { id: "tasks", label: "工作任务", icon: "▣" },
+        { id: "stats", label: "信息统计", icon: "◫" },
+        { id: "logs", label: "操作日志", icon: "≡" },
+      ],
+    },
+    {
+      title: "系统", items: [
+        { id: "users", label: "用户与权限", icon: "♜" },
+        { id: "settings", label: "系统设置", icon: "⚙" },
+      ],
+    },
+  ];
+
+  const TITLES = {
+    dashboard: ["工作台", "今日概览与待办"],
+    assets: ["资产台账", "耗材、设备与总价"],
+    rooms: ["房间视图", "按房间查看全部物件"],
+    loans: ["借出与归还", "整借整还 · 审批留痕"],
+    repairs: ["报修工单", "SLA 时限与处理进度"],
+    schedule: ["课表", "按学期隔离 · 冲突特批"],
+    changes: ["调窜课", "两级审批 · 提交即冻结"],
+    attendance: ["出勤记录", "按天记录 · 请假联动"],
+    leave: ["请假审批", "通过后自动记为准假"],
+    tasks: ["工作任务", "时间节点与完成状态"],
+    users: ["用户与权限", "角色与批量导入"],
+    stats: ["信息统计", "导出与业务操作聚合"],
+    logs: ["操作日志", "审计留痕 6 个月"],
+    settings: ["系统设置", "站点标题、Logo 与 SLA"],
+    notifications: ["站内信", "审批与提醒"],
+    forbidden: ["无权访问", "当前角色没有该页面权限"],
+  };
+
+  const STATUS = {
+    pending: ["待审批", "warn"], approved: ["已通过", "ok"], rejected: ["已驳回", "danger"],
+    returned: ["已归还", "gray"], overdue: ["已逾期", "danger"], cancelled: ["已取消", "gray"],
+    submitted: ["待受理", "warn"], accepted: ["已受理", "info"], assigned: ["已派单", "info"],
+    repairing: ["维修中", "brand"], pending_confirm: ["待确认", "warn"], closed: ["已关闭", "ok"],
+    on_hold: ["已挂起", "gray"], pending_academic: ["待教务审核", "warn"],
+    pending_admin: ["待管理员终审", "info"], blocked: ["冻结拦截", "danger"],
+    present: ["出勤", "ok"], late: ["迟到", "warn"], early: ["早退", "warn"],
+    absent: ["缺勤", "danger"], excused: ["准假", "info"],
+    completed: ["已完成", "ok"], in_progress: ["进行中", "info"],
+    pending_task: ["待开始", "gray"], overdue_task: ["已逾期", "danger"],
+    active: ["在用", "ok"], inactive: ["停用", "gray"],
+    low: ["低", "gray"], normal: ["普通", "info"], high: ["高", "warn"], urgent: ["紧急", "danger"],
+  };
+
+  function h(tag, attrs, ...kids) {
+    const el = document.createElement(tag);
+    if (attrs) {
+      for (const [k, v] of Object.entries(attrs)) {
+        if (v == null || v === false) continue;
+        if (k === "class") el.className = v;
+        else if (k === "html") el.innerHTML = v;
+        else if (k === "on") {
+          for (const [ev, fn] of Object.entries(v)) el.addEventListener(ev, fn);
+        } else if (k.startsWith("on") && typeof v === "function") {
+          el.addEventListener(k.slice(2), v);
+        } else if (k === "dataset") Object.assign(el.dataset, v);
+        else if (k === "value") el.value = v;
+        else if (k === "checked" || k === "disabled" || k === "selected") el[k] = Boolean(v);
+        else el.setAttribute(k, v === true ? "" : v);
+      }
+    }
+    append(el, kids);
+    return el;
+  }
+
+  function append(el, kids) {
+    for (const kid of kids) {
+      if (kid == null || kid === false) continue;
+      if (Array.isArray(kid)) append(el, kid);
+      else if (kid instanceof Node) el.appendChild(kid);
+      else el.appendChild(document.createTextNode(String(kid)));
+    }
+  }
+
+  function icon(name) {
+    return h("span", { class: "ico", html: name });
+  }
+
+  function badge(status, text) {
+    const [label, tone] = STATUS[status] || [status || "—", "gray"];
+    return h("span", { class: `badge ${tone}` }, text || label);
+  }
+
+  function roleBadge(role) {
+    return h("span", { class: `badge ${ROLE_TONES[role] || "gray"}` }, ROLE_NAMES[role] || role);
+  }
+
+  function money(v) {
+    if (v == null || v === "") return "—";
+    return "¥" + Number(v).toLocaleString("zh-CN", { minimumFractionDigits: 0, maximumFractionDigits: 2 });
+  }
+
+  function num(v) {
+    return Number(v || 0).toLocaleString("zh-CN");
+  }
+
+  function fmtDate(v) {
+    if (!v) return "—";
+    const d = new Date(v);
+    if (Number.isNaN(d.getTime())) return String(v).slice(0, 10);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  }
+
+  function fmtDateTime(v) {
+    if (!v) return "—";
+    const d = new Date(v);
+    if (Number.isNaN(d.getTime())) return String(v);
+    return `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  }
+
+  function relTime(v) {
+    if (!v) return "—";
+    const diff = (new Date(v).getTime() - Date.now()) / 3600000;
+    const abs = Math.abs(diff);
+    const txt = abs < 24 ? `${Math.round(abs)} 小时` : `${Math.round(abs / 24)} 天`;
+    return diff >= 0 ? `${txt}后` : `${txt}前`;
+  }
+
+  const App = {
+    cfg: CFG,
+    demo: Boolean(CFG.DEMO || !CFG.SUPABASE_URL || !CFG.SUPABASE_ANON_KEY),
+    client: null,
+    profile: null,
+    site: {},
+    store: {},
+    route: "dashboard",
+    navOpen: false,
+    ui: {},
+    views: {},
+    _ready: false,
+
+    async init() {
+      this.store = clone(window.MOCK || {});
+      this.site = Object.assign({}, this.store.site, this.loadSite());
+      this.applyBrand();
+
+      document.getElementById("login-form").addEventListener("submit", (e) => {
+        e.preventDefault();
+        this.loginReal(
+          document.getElementById("login-no").value.trim(),
+          document.getElementById("login-pwd").value,
+        );
+      });
+      document.getElementById("demo-login").addEventListener("click", (e) => {
+        const btn = e.target.closest("[data-demo-uid]");
+        if (btn) this.loginDemo(btn.dataset.demoUid);
+      });
+      document.getElementById("logout-btn").addEventListener("click", () => this.logout());
+      document.getElementById("menu-btn").addEventListener("click", () => {
+        document.getElementById("sidebar").classList.toggle("open");
+      });
+      document.getElementById("notify-btn").addEventListener("click", () => this.go("notifications"));
+
+      window.addEventListener("hashchange", () => this.onHash());
+      this.bindGlobal();
+
+      const demoUid = localStorage.getItem("hcs_demo_uid");
+      if (this.demo) {
+        if (demoUid) {
+          const u = this.store.users.find((x) => x.id === demoUid);
+          if (u) this.setSession(u);
+        }
+        this.showAuth(this.profile);
+      } else {
+        await this.restoreRealSession();
+      }
+      this._ready = true;
+    },
+
+    bindGlobal() {
+      window.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") this.closeModal();
+      });
+      window.addEventListener("resize", () => {
+        if (window.innerWidth > 900) document.getElementById("sidebar").classList.remove("open");
+      });
+    },
+
+    loadSite() {
+      try {
+        return JSON.parse(localStorage.getItem("hcs_site") || "{}");
+      } catch {
+        return {};
+      }
+    },
+
+    applyBrand() {
+      const title = this.site.title || CFG.BRAND_TITLE;
+      const sub = this.site.subtitle || CFG.BRAND_SUBTITLE;
+      document.title = `${title} · ${sub}`;
+      document.querySelectorAll("[data-brand-title]").forEach((el) => (el.textContent = title));
+      document.querySelectorAll("[data-brand-sub]").forEach((el) => (el.textContent = sub));
+      document.documentElement.style.setProperty("--brand", this.site.primary_color || "#0f766e");
+    },
+
+    showAuth(show) {
+      document.getElementById("login-shell").classList.toggle("hidden", show);
+      document.getElementById("app-shell").classList.toggle("hidden", !show);
+    },
+
+    setSession(profile) {
+      this.profile = profile;
+      this.showAuth(true);
+      if (!location.hash.startsWith("#/")) this.go("dashboard");
+      else this.onHash();
+      if (profile.must_change_password) setTimeout(() => this.forcePasswordChange(), 100);
+    },
+
+    async loginDemo(uid) {
+      const user = this.store.users.find((x) => x.id === uid);
+      if (!user) return this.authError("演示账号不存在");
+      localStorage.setItem("hcs_demo_uid", uid);
+      this.setSession(clone(user));
+      this.toast(`已进入演示模式 · ${ROLE_NAMES[user.role]}`, "ok");
+    },
+
+    async loginReal(loginNo, pwd) {
+      this.clearAuthError();
+      if (!loginNo || !pwd) return this.authError("请输入工号/学号与密码");
+      if (this.demo) {
+        const user = this.store.users.find((x) => x.login_no.toLowerCase() === loginNo.toLowerCase());
+        if (user && pwd === "demo123") {
+          return this.loginDemo(user.id);
+        }
+        return this.authError("演示模式密码为 demo123；也可直接点击右侧角色卡片");
+      }
+      try {
+        await this.ensureClient();
+        const email = `${loginNo.toLowerCase()}@${CFG.AUTH_EMAIL_DOMAIN}`;
+        const { data, error } = await this.client.auth.signInWithPassword({ email, password: pwd });
+        if (error) throw error;
+        const { data: profile, error: pErr } = await this.client.from("profiles")
+          .select("id, login_no, full_name, role, class_id, phone, email, is_active, must_change_password")
+          .eq("id", data.user.id).single();
+        if (pErr) throw pErr;
+        if (!profile.is_active) throw new Error("账号已停用，请联系管理员");
+        this.setSession(profile);
+        await this.hydrate();
+      } catch (e) {
+        this.authError(this.humanError(e));
+      }
+    },
+
+    async ensureClient() {
+      if (this.client) return this.client;
+      const mod = await import("https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm");
+      this.client = mod.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY, {
+        auth: { persistSession: true, autoRefreshToken: true },
+      });
+      return this.client;
+    },
+
+    async restoreRealSession() {
+      try {
+        await this.ensureClient();
+        const { data } = await this.client.auth.getSession();
+        if (!data.session) return this.showAuth(false);
+        const { data: profile } = await this.client.from("profiles")
+          .select("id, login_no, full_name, role, class_id, phone, email, is_active, must_change_password")
+          .eq("id", data.session.user.id).maybeSingle();
+        if (!profile || !profile.is_active) {
+          await this.client.auth.signOut();
+          return this.showAuth(false);
+        }
+        this.profile = profile;
+        this.showAuth(true);
+        await this.hydrate();
+        this.onHash();
+      } catch (e) {
+        console.warn("restore session failed", e);
+        this.showAuth(false);
+      }
+    },
+
+    async logout() {
+      if (!this.demo && this.client) await this.client.auth.signOut();
+      localStorage.removeItem("hcs_demo_uid");
+      this.profile = null;
+      this.showAuth(false);
+      location.hash = "";
+      this.clearAuthError();
+      this.toast("已退出登录");
+    },
+
+    authError(msg) {
+      const el = document.getElementById("login-error");
+      el.textContent = msg;
+      el.classList.add("show");
+    },
+
+    clearAuthError() {
+      const el = document.getElementById("login-error");
+      el.textContent = "";
+      el.classList.remove("show");
+    },
+
+    humanError(e) {
+      const msg = String((e && (e.message || e.error_description)) || e || "未知错误");
+      if (/Invalid login credentials/i.test(msg)) return "工号/学号或密码不正确";
+      if (/Failed to fetch|NetworkError/i.test(msg)) return "网络不可用，请检查 Supabase 配置";
+      if (/Email not confirmed/i.test(msg)) return "账号邮箱未确认，请联系管理员";
+      return msg;
+    },
+
+    forcePasswordChange() {
+      const pwd = h("input", { class: "input", type: "password", placeholder: "至少 8 位，含字母与数字", id: "new-pwd" });
+      const pwd2 = h("input", { class: "input", type: "password", placeholder: "再次输入", id: "new-pwd2" });
+      this.modal({
+        title: "首次登录 · 请修改密码",
+        body: h("div", { class: "stack" },
+          h("div", { class: "alert info" }, h("span", { class: "a-ico" }, "ⓘ"), h("div", {}, "根据安全策略，首次登录必须设置新密码后才能进入系统。")),
+          h("div", { class: "field" }, h("label", {}, "新密码"), pwd),
+          h("div", { class: "field" }, h("label", {}, "确认新密码"), pwd2),
+        ),
+        footer: [
+          h("button", { class: "btn btn-primary", onclick: async () => {
+            const a = pwd.value, b = pwd2.value;
+            if (a.length < 8 || !/[A-Za-z]/.test(a) || !/\d/.test(a)) return this.toast("密码至少 8 位且包含字母与数字", "err");
+            if (a !== b) return this.toast("两次输入不一致", "err");
+            if (this.demo) {
+              this.profile.must_change_password = false;
+              this.toast("演示模式：密码已更新", "ok");
+            } else {
+              const { error } = await this.client.auth.updateUser({ password: a });
+              if (error) return this.toast(this.humanError(error), "err");
+              await this.client.from("profiles").update({ must_change_password: false }).eq("id", this.profile.id);
+              this.profile.must_change_password = false;
+              this.toast("密码已更新", "ok");
+            }
+            this.closeModal();
+          } }, "保存并进入"),
+        ],
+        dismissible: false,
+      });
+    },
+
+    onHash() {
+      if (!this.profile) return;
+      const raw = location.hash.replace(/^#\//, "") || "dashboard";
+      const [path, qs] = raw.split("?");
+      this.route = path;
+      this.query = new URLSearchParams(qs || "");
+      const allowed = ACCESS[this.profile.role] || [];
+      if (!allowed.includes(path) && path !== "notifications") this.route = "forbidden";
+      this.render();
+    },
+
+    go(path) {
+      const target = `#/${path}`;
+      if (location.hash === target) this.onHash();
+      else location.hash = target;
+    },
+
+    can(path) {
+      return (ACCESS[this.profile?.role] || []).includes(path);
+    },
+
+    visibleNotifications() {
+      const role = this.profile?.role;
+      return (this.store.notifications || []).filter((n) => !n.audience || n.audience.includes(role));
+    },
+
+    isAdmin() { return this.profile?.role === "admin"; },
+    isAcademic() { return ["admin", "academic"].includes(this.profile?.role); },
+    isTeacher() { return this.profile?.role === "teacher"; },
+    isStudent() { return this.profile?.role === "student"; },
+
+    render() {
+      if (!this.profile) return this.showAuth(false);
+      this.showAuth(true);
+      let [title, sub] = TITLES[this.route] || ["页面不存在", ""];
+      if (this.profile.role === "student" && this.route === "attendance") { title = "我的出勤"; sub = "仅展示本人记录"; }
+      if (this.profile.role === "student" && this.route === "leave") { title = "我的请假"; sub = "提交与查看本人请假"; }
+      document.getElementById("top-title").textContent = title;
+      document.getElementById("top-sub").textContent = sub;
+      document.getElementById("top-role").replaceChildren(roleBadge(this.profile.role));
+      this.buildNav();
+      const view = document.getElementById("view");
+      view.replaceChildren();
+      try {
+        const fn = this.views[this.route] || this.views.notFound;
+        const el = fn ? fn(this) : h("div", { class: "empty" }, h("b", {}, "页面不存在"), "请从左侧导航进入");
+        view.appendChild(el);
+      } catch (e) {
+        console.error(e);
+        view.appendChild(h("div", { class: "alert danger" }, h("span", { class: "a-ico" }, "!"), h("div", {}, "页面渲染失败：" + e.message)));
+      }
+      const unread = this.visibleNotifications().filter((n) => !n.read_at).length;
+      document.querySelector(".dot")?.classList.toggle("hidden", unread === 0);
+      document.getElementById("sidebar").classList.remove("open");
+    },
+
+    buildNav() {
+      const nav = document.getElementById("nav");
+      nav.replaceChildren();
+      for (const group of NAV) {
+        const items = group.items.filter((it) => this.can(it.id));
+        if (!items.length) continue;
+        const g = h("div", { class: "nav-group" }, h("div", { class: "nav-title" }, group.title));
+        for (const it of items) {
+          let count = 0;
+          if (it.id === "loans") count = this.store.loans.filter((x) => x.status === "pending").length;
+          if (it.id === "repairs") count = this.store.repairs.filter((x) => x.status === "submitted").length;
+          if (it.id === "changes") count = this.store.changes.filter((x) => x.status === "pending_admin" || x.status === "pending_academic").length;
+          if (it.id === "tasks" && this.isTeacher()) count = this.store.tasks.filter((x) => x.assignee_id === this.profile.id && x.effective_status !== "completed").length;
+          g.appendChild(h("button", {
+            class: "nav-item" + (this.route === it.id ? " active" : ""),
+            onclick: () => this.go(it.id),
+          }, icon(it.icon), h("span", {}, it.label), count ? h("span", { class: "count" }, count) : null));
+        }
+        nav.appendChild(g);
+      }
+      document.getElementById("side-name").textContent = this.profile.full_name;
+      document.getElementById("side-role").textContent = `${ROLE_NAMES[this.profile.role]} · ${this.profile.login_no}`;
+      document.getElementById("side-avatar").textContent = this.profile.full_name.slice(-2);
+      document.getElementById("today").textContent = fmtDate(new Date());
+    },
+
+    /* ---------- 通用组件 ---------- */
+    page(title, sub, actions) {
+      return h("div", { class: "page-head" },
+        h("div", {}, h("h1", {}, title), sub ? h("p", {}, sub) : null),
+        actions ? h("div", { class: "page-actions" }, actions) : null);
+    },
+
+    card(title, body, opts = {}) {
+      const head = title ? h("div", { class: "card-head" },
+        h("div", {}, h("h3", {}, title), opts.sub ? h("div", { class: "sub" }, opts.sub) : null),
+        opts.actions ? h("div", { style: "margin-left:auto;display:flex;gap:8px" }, opts.actions) : null) : null;
+      return h("section", { class: "card " + (opts.class || "") }, head, h("div", { class: "card-body " + (opts.tight ? "tight" : "") }, body));
+    },
+
+    stat(label, value, ico, trend, cls = "") {
+      return h("div", { class: "card stat " + cls },
+        h("div", { class: "st-ico" }, ico),
+        h("div", {}, h("h4", {}, label), h("b", {}, value), trend ? h("span", { class: "trend" }, trend) : null));
+    },
+
+    table(cols, rows, opts = {}) {
+      const thead = h("thead", {}, h("tr", {}, cols.map((c) => h("th", {
+        style: c.width ? `width:${c.width}` : null,
+        class: c.align === "right" ? "right" : null,
+      }, c.title))));
+      const tbody = h("tbody");
+      if (!rows.length) {
+        tbody.appendChild(h("tr", {}, h("td", { colspan: cols.length }, h("div", { class: "empty" }, h("div", { class: "e-ico" }, "◌"), h("b", {}, opts.empty || "暂无数据"), "调整筛选条件后再试"))));
+      } else {
+        rows.forEach((row, i) => {
+          const tr = h("tr", {});
+          cols.forEach((c) => {
+            let content;
+            if (typeof c.render === "function") content = c.render(row, i);
+            else content = row[c.key] ?? "—";
+            tr.appendChild(h("td", { class: (c.align === "right" ? "right" : "") + (c.strong ? " strong" : "") }, content));
+          });
+          tbody.appendChild(tr);
+        });
+      }
+      return h("div", { class: "table-wrap" }, h("table", { class: "data" }, thead, tbody));
+    },
+
+    toolbar(children) {
+      return h("div", { class: "toolbar" }, children);
+    },
+
+    modal({ title, body, footer, width, dismissible = true }) {
+      this.closeModal();
+      const mask = h("div", { class: "modal-mask", onclick: (e) => { if (dismissible && e.target === mask) this.closeModal(); } },
+        h("div", { class: "modal", style: width ? `width:${width}` : null },
+          h("div", { class: "modal-head" }, h("h3", {}, title), dismissible ? h("button", { class: "x", onclick: () => this.closeModal() }, "✕") : null),
+          h("div", { class: "modal-body" }, body),
+          footer ? h("div", { class: "modal-foot" }, footer) : null));
+      document.getElementById("modal-root").appendChild(mask);
+    },
+
+    closeModal() {
+      document.getElementById("modal-root").replaceChildren();
+    },
+
+    toast(msg, tone = "") {
+      const root = document.getElementById("toast-root");
+      const t = h("div", { class: `toast ${tone}` }, msg);
+      root.appendChild(t);
+      setTimeout(() => { t.style.opacity = "0"; t.style.transition = "opacity .25s"; setTimeout(() => t.remove(), 260); }, 2600);
+    },
+
+    empty(text) {
+      return h("div", { class: "empty" }, h("div", { class: "e-ico" }, "◌"), h("b", {}, text));
+    },
+
+    alert(text, tone = "warn") {
+      return h("div", { class: `alert ${tone}` }, h("span", { class: "a-ico" }, tone === "danger" ? "!" : "ⓘ"), h("div", {}, text));
+    },
+
+    /* ---------- 数据 ---------- */
+    async hydrate() {
+      if (this.demo || !this.client) return;
+      const q = async (table, select = "*", configure) => {
+        try {
+          let req = this.client.from(table).select(select);
+          if (configure) req = configure(req);
+          const { data, error } = await req;
+          if (error) throw error;
+          return data || [];
+        } catch (e) {
+          console.warn(`[hydrate] ${table}`, e.message);
+          return null;
+        }
+      };
+      const [profiles, classes, rooms, assets, loans, repairs, schedules, changes, tasks, notifications, operationLogs, exportLogs] = await Promise.all([
+        q("profiles", "id, login_no, full_name, role, class_id, phone, email, is_active, must_change_password"),
+        q("classes", "id, name, grade, major"),
+        q("rooms", "id, code, name, building, floor, room_type, owner_id"),
+        q("v_assets_with_stock"),
+        q("asset_loans", "*"),
+        q("asset_repairs", "*"),
+        q("schedules", "*", (r) => r.eq("is_active", true).limit(500)),
+        q("schedule_changes", "*"),
+        q("teaching_tasks", "*"),
+        q("notifications", "*", (r) => r.order("created_at", { ascending: false }).limit(30)),
+        q("operation_logs", "*", (r) => r.order("created_at", { ascending: false }).limit(50)),
+        q("export_logs", "*", (r) => r.order("created_at", { ascending: false }).limit(50)),
+      ]);
+      const apply = (key, data, mapper) => {
+        if (data && data.length) this.store[key] = mapper ? data.map(mapper) : data;
+      };
+      apply("users", profiles);
+      apply("classes", classes);
+      apply("rooms", rooms);
+      apply("assets", assets);
+      apply("loans", loans);
+      apply("repairs", repairs);
+      apply("schedules", schedules);
+      apply("changes", changes);
+      apply("tasks", tasks);
+      apply("notifications", notifications, (n) => ({ ...n, ref: n.ref_id ? `#/notifications` : "#/notifications" }));
+      apply("logs", operationLogs, (l) => ({ ...l, actor_name: l.actor_name || "—", detail: l.detail || l.action }));
+      apply("exports", exportLogs);
+      try {
+        const { data: cfg } = await this.client.from("site_config").select("*").maybeSingle();
+        if (cfg) {
+          this.site = Object.assign(this.site, cfg);
+          this.applyBrand();
+        }
+      } catch (e) {
+        console.warn("[hydrate] site_config", e.message);
+      }
+    },
+
+    async invoke(name, body) {
+      await this.ensureClient();
+      const { data, error } = await this.client.functions.invoke(name, {
+        body: Object.assign({}, body, { actor_uid: this.profile.id }),
+      });
+      if (error) throw error;
+      if (data && data.error) throw new Error(data.error.message || data.error.code || "操作失败");
+      return data;
+    },
+
+    async action(opts) {
+      try {
+        if (this.demo) {
+          if (opts.demo) opts.demo();
+          else this.toast("演示模式：该操作仅作展示", "err");
+          if (opts.log !== false) this.demoLog(opts.action || "操作", opts.module || TITLES[this.route]?.[0] || "", opts.detail || "");
+          this.toast(opts.success || "操作成功", "ok");
+          this.render();
+        } else {
+          await this.invoke(opts.fn, opts.body || {});
+          await this.hydrate();
+          this.toast(opts.success || "操作成功", "ok");
+          this.render();
+        }
+      } catch (e) {
+        console.error(e);
+        this.toast(this.humanError(e), "err");
+      }
+    },
+
+    demoLog(action, module, detail) {
+      this.store.logs.unshift({
+        id: "local-" + Date.now(),
+        actor_name: this.profile.full_name,
+        action, module, detail,
+        created_at: new Date().toISOString(),
+      });
+    },
+
+    saveSite(patch) {
+      this.site = Object.assign({}, this.site, patch);
+      localStorage.setItem("hcs_site", JSON.stringify(this.site));
+      this.applyBrand();
+    },
+
+    /* ---------- 导出（演示下载 csv） ---------- */
+    exportCsv(filename, cols, rows) {
+      const escape = (v) => {
+        const s = String(v ?? "");
+        return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+      };
+      const content = [cols.map((c) => escape(c.title)).join(",")]
+        .concat(rows.map((r) => cols.map((c) => escape(typeof c.value === "function" ? c.value(r) : r[c.key])).join(",")))
+        .join("\n");
+      const blob = new Blob(["\ufeff" + content], { type: "text/csv;charset=utf-8" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = filename;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      this.demoLog("导出", TITLES[this.route]?.[0] || "", `${filename}，${rows.length} 行`);
+      this.store.exports.unshift({ id: "exp-" + Date.now(), actor_name: this.profile.full_name, module: TITLES[this.route]?.[0] || "", row_count: rows.length, file_name: filename, created_at: new Date().toISOString() });
+      this.toast(`已生成 ${filename}`, "ok");
+      this.render();
+    },
+  };
+
+  window.App = App;
+  App.h = h;
+  App.badge = badge;
+  App.roleBadge = roleBadge;
+  App.money = money;
+  App.num = num;
+  App.fmtDate = fmtDate;
+  App.fmtDateTime = fmtDateTime;
+  App.relTime = relTime;
+
+  document.addEventListener("DOMContentLoaded", () => App.init());
+})();

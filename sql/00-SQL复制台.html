@@ -1,0 +1,3025 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SQL 复制台 · 健康科技学院综合管理系统</title>
+<style>
+:root{--ink:#0f2f2b;--teal:#0f766e;--mint:#dff5ef;--line:#d9e4e1;--bg:#f4f8f6}
+*{box-sizing:border-box}body{margin:0;font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;background:var(--bg);color:#20302d}
+header{padding:22px 28px;background:#0b3b36;color:#fff}header h1{margin:0;font-size:22px}header p{margin:6px 0 0;color:#bfe3da}
+.wrap{max-width:1180px;margin:0 auto;padding:20px 18px 50px}
+.notice{background:#fff7e6;border:1px solid #f2d49b;color:#6b4a0b;border-radius:10px;padding:12px 14px;margin-bottom:16px}
+.layout{display:grid;grid-template-columns:330px 1fr;gap:16px;align-items:start}
+.tabs{display:flex;flex-direction:column;gap:8px;position:sticky;top:12px}
+.tab{text-align:left;border:1px solid var(--line);background:#fff;border-radius:10px;padding:10px 12px;cursor:pointer}
+.tab b{display:block;color:var(--ink);font-size:13px}.tab small{display:block;color:#6b7c78;margin-top:3px;font-size:12px}
+.tab.active{border-color:var(--teal);background:var(--mint);box-shadow:0 0 0 1px var(--teal) inset}
+.panel{display:none;background:#fff;border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.panel.active{display:block}
+.panel-head{display:flex;justify-content:space-between;gap:12px;padding:14px 16px;border-bottom:1px solid var(--line);align-items:center}
+.panel-head h2{margin:0;font-size:16px;color:var(--ink)}.panel-head p{margin:3px 0 0;color:#6b7c78;font-size:12px}
+.actions{display:flex;align-items:center;gap:10px;flex:none}
+.copy{border:0;background:var(--teal);color:#fff;border-radius:8px;padding:9px 14px;font-weight:600;cursor:pointer}
+.copy:hover{background:#0b5f58}.state{font-size:12px;color:var(--teal);min-width:62px}
+textarea{display:block;width:100%;height:64vh;min-height:420px;border:0;padding:14px 16px;resize:vertical;font:12.5px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#233;background:#fbfdfc;white-space:pre;overflow:auto}
+footer{color:#6b7c78;font-size:12px;margin-top:16px}
+@media(max-width:820px){.layout{grid-template-columns:1fr}.tabs{position:static;display:grid;grid-template-columns:1fr 1fr}.panel-head{align-items:flex-start;flex-direction:column}}
+</style></head>
+<body>
+<header><h1>SQL 复制台</h1><p>健康科技学院综合管理系统 · Supabase SQL Editor 逐段执行</p></header>
+<div class="wrap">
+  <div class="notice"><b>执行方式：</b>在 Supabase SQL Editor 中新建查询，按 001 → 006 的顺序，每次只粘贴并运行一段，等待成功后再运行下一段。不要一次性粘贴全部。若中途报错，先停下，把错误信息发我。</div>
+  <div class="layout">
+    <nav class="tabs"><button class="tab active" data-i="0"><b>001 建表与约束</b><small>枚举、表、索引、外键、检查约束。必须先执行。</small></button><button class="tab" data-i="1"><b>002 数据库函数与触发器</b><small>库存校验、审批、课表、日志、归档等函数。</small></button><button class="tab" data-i="2"><b>003 全表 RLS 策略</b><small>所有业务表的行级安全策略。</small></button><button class="tab" data-i="3"><b>004 统计与业务视图</b><small>台账、房间、出勤、SLA、任务与统计视图。</small></button><button class="tab" data-i="4"><b>005 种子数据</b><small>站点配置、学期、班级、房间、示例资产。</small></button><button class="tab" data-i="5"><b>006 Storage 桶与策略</b><small>branding / attachments / imports / exports。</small></button></nav>
+    <main><section class="panel active" data-i="0">
+  <div class="panel-head"><div><h2>001 建表与约束</h2><p>枚举、表、索引、外键、检查约束。必须先执行。</p></div>
+  <div class="actions"><button class="copy" data-i="0">复制本段 SQL</button><span class="state" data-state="0"></span></div></div>
+  <textarea spellcheck="false" readonly data-sql="0">-- =============================================================================
+-- 健康科技学院综合管理系统 · 001 建表
+-- 目标环境：Supabase（PostgreSQL 15+）
+-- 说明：本文件只负责结构与索引；函数/触发器见 002，RLS 见 003，统计视图见 004。
+-- 所有时间字段统一 timestamptz，业务日期使用 date，展示时区固定 Asia/Shanghai。
+-- =============================================================================
+
+begin;
+
+create extension if not exists pgcrypto;
+
+do $$ begin
+  create type public.app_role as enum (&#x27;admin&#x27;, &#x27;academic&#x27;, &#x27;teacher&#x27;, &#x27;student&#x27;);
+exception when duplicate_object then null; end $$;
+
+do $$ begin
+  create type public.data_scope as enum (&#x27;school&#x27;, &#x27;class&#x27;, &#x27;self&#x27;);
+exception when duplicate_object then null; end $$;
+
+-- -----------------------------------------------------------------------------
+-- 1. 组织与账号
+-- -----------------------------------------------------------------------------
+
+create table if not exists public.classes (
+  id              uuid primary key default gen_random_uuid(),
+  name            text not null,
+  grade           text,
+  major           text,
+  head_teacher_id uuid,                       -- FK 在 profiles 建表后补
+  is_active       boolean not null default true,
+  deleted_at      timestamptz,
+  created_at      timestamptz not null default now(),
+  updated_at      timestamptz not null default now()
+);
+
+create unique index if not exists ux_classes_name_active
+  on public.classes (name) where deleted_at is null;
+
+create table if not exists public.profiles (
+  id                   uuid primary key references auth.users (id) on delete cascade,
+  login_no             text not null unique,          -- 工号 / 学号
+  full_name            text not null,
+  role                 public.app_role not null default &#x27;student&#x27;,
+  data_scope           public.data_scope not null default &#x27;self&#x27;,
+  class_id             uuid references public.classes (id) on delete set null,
+  phone                text,
+  email                text,
+  is_active            boolean not null default true,
+  must_change_password boolean not null default true, -- 首次登录强制改密
+  last_login_at        timestamptz,
+  created_at           timestamptz not null default now(),
+  updated_at           timestamptz not null default now()
+);
+
+do $$ begin
+  if not exists (
+    select 1 from pg_constraint where conname = &#x27;classes_head_teacher_fk&#x27;
+  ) then
+    alter table public.classes
+      add constraint classes_head_teacher_fk
+      foreign key (head_teacher_id) references public.profiles (id) on delete set null;
+  end if;
+end $$;
+
+create index if not exists ix_profiles_role on public.profiles (role);
+create index if not exists ix_profiles_class on public.profiles (class_id);
+
+-- 教师教学归属（用于数据范围；课表导入时自动维护，管理员也可手工调整）
+create table if not exists public.teacher_classes (
+  teacher_id uuid not null references public.profiles (id) on delete cascade,
+  class_id   uuid not null references public.classes (id) on delete cascade,
+  created_at timestamptz not null default now(),
+  primary key (teacher_id, class_id)
+);
+
+create table if not exists public.semesters (
+  id         uuid primary key default gen_random_uuid(),
+  name       text not null unique,             -- 例：2026-2027-1
+  start_date date not null,
+  end_date   date not null,
+  is_current boolean not null default false,
+  created_at timestamptz not null default now(),
+  check (end_date &gt; start_date)
+);
+
+create unique index if not exists ux_semesters_current
+  on public.semesters (is_current) where is_current;
+
+-- -----------------------------------------------------------------------------
+-- 2. 站点配置、日志、通知
+-- -----------------------------------------------------------------------------
+
+create table if not exists public.site_config (
+  id                       int primary key default 1 check (id = 1),
+  title                    text not null default &#x27;健康科技学院&#x27;,
+  subtitle                 text not null default &#x27;综合管理系统&#x27;,
+  logo_path                text,
+  primary_color            text not null default &#x27;#0f766e&#x27;,
+  repair_sla_normal_hours  int not null default 72 check (repair_sla_normal_hours &gt; 0),
+  repair_sla_urgent_hours  int not null default 24 check (repair_sla_urgent_hours &gt; 0),
+  task_reminder_hours      int not null default 24 check (task_reminder_hours &gt; 0),
+  updated_by               uuid references public.profiles (id),
+  updated_at               timestamptz not null default now()
+);
+
+create table if not exists public.operation_log (
+  id         bigserial primary key,
+  actor_id   uuid,
+  actor_name text,
+  action     text not null,                  -- create / update / approve / import / export / login ...
+  module     text not null,                  -- asset / room / loan / repair / schedule / attendance / task / system ...
+  entity     text,
+  entity_id  text,
+  detail     jsonb not null default &#x27;{}&#x27;::jsonb,
+  ip         inet,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.operation_log_archive (
+  id          bigint primary key,
+  actor_id    uuid,
+  actor_name  text,
+  action      text not null,
+  module      text not null,
+  entity      text,
+  entity_id   text,
+  detail      jsonb not null default &#x27;{}&#x27;::jsonb,
+  ip          inet,
+  created_at  timestamptz not null,
+  archived_at timestamptz not null default now()
+);
+
+create table if not exists public.export_log (
+  id         bigserial primary key,
+  actor_id   uuid,
+  actor_name text,
+  module     text not null,
+  filters    jsonb not null default &#x27;{}&#x27;::jsonb,
+  row_count  int not null default 0,
+  file_name  text,
+  file_path  text,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.export_log_archive (
+  id          bigint primary key,
+  actor_id    uuid,
+  actor_name  text,
+  module      text not null,
+  filters     jsonb not null default &#x27;{}&#x27;::jsonb,
+  row_count   int not null default 0,
+  file_name   text,
+  file_path   text,
+  created_at  timestamptz not null,
+  archived_at timestamptz not null default now()
+);
+
+-- 异步导出任务：大文件先落任务，Edge 后台生成后用签名 URL 交付
+create table if not exists public.export_jobs (
+  id          uuid primary key default gen_random_uuid(),
+  actor_id    uuid not null references public.profiles (id),
+  module      text not null,
+  filters     jsonb not null default &#x27;{}&#x27;::jsonb,
+  format      text not null default &#x27;xlsx&#x27; check (format in (&#x27;csv&#x27;, &#x27;xlsx&#x27;)),
+  status      text not null default &#x27;queued&#x27;
+                check (status in (&#x27;queued&#x27;, &#x27;running&#x27;, &#x27;succeeded&#x27;, &#x27;failed&#x27;, &#x27;cancelled&#x27;)),
+  row_count   int,
+  file_name   text,
+  file_path   text,
+  error       text,
+  created_at  timestamptz not null default now(),
+  started_at  timestamptz,
+  finished_at timestamptz
+);
+
+create index if not exists ix_export_jobs_actor on public.export_jobs (actor_id, created_at desc);
+
+create table if not exists public.notifications (
+  id              uuid primary key default gen_random_uuid(),
+  user_id         uuid not null references public.profiles (id) on delete cascade,
+  title           text not null,
+  body            text not null,
+  category        text not null,             -- task_due / task_overdue / loan_overdue / repair_sla / schedule_change / system
+  ref_table       text,
+  ref_id          text,
+  channel         text not null default &#x27;inapp&#x27;,   -- inapp / email / sms / wechat（后三者预留）
+  delivery_status text not null default &#x27;delivered&#x27;,
+  read_at         timestamptz,
+  created_at      timestamptz not null default now()
+);
+
+create index if not exists ix_notifications_user on public.notifications (user_id, created_at desc);
+create unique index if not exists ux_notifications_dedupe
+  on public.notifications (user_id, category, ref_id);
+
+create table if not exists public.name_change_history (
+  id          bigserial primary key,
+  entity_type text not null,                 -- class / room / asset
+  entity_id   uuid not null,
+  old_name    text,
+  new_name    text,
+  actor_id    uuid,
+  created_at  timestamptz not null default now()
+);
+
+-- -----------------------------------------------------------------------------
+-- 3. 房间与资产台账
+-- -----------------------------------------------------------------------------
+
+create table if not exists public.rooms (
+  id          uuid primary key default gen_random_uuid(),
+  code        text not null,
+  name        text not null,
+  building    text,
+  floor       text,
+  room_type   text,                          -- 实训室 / 机房 / 仓库 / 办公室 ...
+  owner_id    uuid references public.profiles (id) on delete set null,
+  note        text,
+  is_active   boolean not null default true,
+  deleted_at  timestamptz,
+  merged_into uuid references public.rooms (id) on delete set null,
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now()
+);
+
+create unique index if not exists ux_rooms_code_active
+  on public.rooms (code) where deleted_at is null;
+
+create table if not exists public.assets (
+  id                  uuid primary key default gen_random_uuid(),
+  code                text,                  -- 资产编号，可空
+  name                text not null,         -- 品名
+  category            text,                  -- 类型
+  spec                text,                  -- 规格型号
+  unit_price          numeric(12,2) not null default 0 check (unit_price &gt;= 0),
+  quantity            int not null default 0 check (quantity &gt;= 0),
+  total_price         numeric(14,2) generated always as (round(unit_price * quantity, 2)) stored,
+  room_id             uuid references public.rooms (id) on delete set null, -- 默认/主要存放房间
+  owner_id            uuid references public.profiles (id) on delete set null,-- 责任人
+  purchase_date       date,
+  expiry_date         date,                  -- 保质期/保修到期
+  low_stock_threshold int not null default 0 check (low_stock_threshold &gt;= 0),
+  status              text not null default &#x27;active&#x27;
+                        check (status in (&#x27;active&#x27;, &#x27;scrapped&#x27;, &#x27;lost&#x27;)),
+  note                text,
+  created_at          timestamptz not null default now(),
+  updated_at          timestamptz not null default now()
+);
+
+create unique index if not exists ux_assets_code
+  on public.assets (code) where code is not null and code &lt;&gt; &#x27;&#x27;;
+
+create index if not exists ix_assets_category on public.assets (category);
+create index if not exists ix_assets_room on public.assets (room_id);
+
+-- 房间分布：qty 为实物数量，reserved_qty 为&quot;已提交未审批&quot;的预占数量
+create table if not exists public.room_assets (
+  id           uuid primary key default gen_random_uuid(),
+  room_id      uuid not null references public.rooms (id) on delete restrict,
+  asset_id     uuid not null references public.assets (id) on delete cascade,
+  qty          int not null default 0 check (qty &gt;= 0),
+  reserved_qty int not null default 0 check (reserved_qty &gt;= 0),
+  updated_at   timestamptz not null default now(),
+  unique (room_id, asset_id),
+  check (reserved_qty &lt;= qty)
+);
+
+create index if not exists ix_room_assets_asset on public.room_assets (asset_id);
+
+-- -----------------------------------------------------------------------------
+-- 4. 借出与归还
+-- -----------------------------------------------------------------------------
+
+create table if not exists public.asset_loans (
+  id            uuid primary key default gen_random_uuid(),
+  loan_no       text not null unique,
+  applicant_id  uuid not null references public.profiles (id),
+  room_id       uuid not null references public.rooms (id),
+  borrow_at     timestamptz not null,
+  due_at        timestamptz not null,
+  purpose       text not null,
+  status        text not null default &#x27;pending&#x27;
+                  check (status in (&#x27;pending&#x27;, &#x27;approved&#x27;, &#x27;rejected&#x27;, &#x27;returned&#x27;, &#x27;cancelled&#x27;, &#x27;overdue&#x27;)),
+  approver_id   uuid references public.profiles (id),
+  approved_at   timestamptz,
+  returned_at   timestamptz,
+  reject_reason text,
+  created_at    timestamptz not null default now(),
+  updated_at    timestamptz not null default now(),
+  check (due_at &gt; borrow_at)
+);
+
+create index if not exists ix_loans_status_due on public.asset_loans (status, due_at);
+create index if not exists ix_loans_applicant on public.asset_loans (applicant_id);
+
+create table if not exists public.asset_loan_items (
+  id       uuid primary key default gen_random_uuid(),
+  loan_id  uuid not null references public.asset_loans (id) on delete cascade,
+  asset_id uuid not null references public.assets (id),
+  qty      int not null check (qty &gt; 0),
+  unique (loan_id, asset_id)
+);
+
+-- -----------------------------------------------------------------------------
+-- 5. 报修
+-- -----------------------------------------------------------------------------
+
+create table if not exists public.asset_repairs (
+  id                uuid primary key default gen_random_uuid(),
+  repair_no         text not null unique,
+  reporter_id       uuid not null references public.profiles (id),
+  room_id           uuid references public.rooms (id) on delete set null,
+  asset_id          uuid references public.assets (id) on delete set null,  -- 可空：先报修后补录
+  asset_code        text,
+  item_name         text not null,
+  contact_phone     text,
+  fault_type        text,
+  description       text,
+  urgency           text not null default &#x27;normal&#x27; check (urgency in (&#x27;normal&#x27;, &#x27;urgent&#x27;)),
+  expected_at       timestamptz,
+  attachments       jsonb not null default &#x27;[]&#x27;::jsonb,   -- [{path,name,size,mime}]
+  status            text not null default &#x27;submitted&#x27;
+                      check (status in (&#x27;submitted&#x27;, &#x27;accepted&#x27;, &#x27;assigned&#x27;, &#x27;repairing&#x27;,
+                                        &#x27;pending_confirm&#x27;, &#x27;closed&#x27;, &#x27;rejected&#x27;, &#x27;on_hold&#x27;)),
+  assignee_id       uuid references public.profiles (id),
+  cost              numeric(12,2) check (cost &gt;= 0),
+  satisfaction      int check (satisfaction between 1 and 5),
+  satisfaction_note text,
+  sla_due_at        timestamptz,
+  accepted_at       timestamptz,
+  closed_at         timestamptz,
+  created_at        timestamptz not null default now(),
+  updated_at        timestamptz not null default now()
+);
+
+create index if not exists ix_repairs_status on public.asset_repairs (status, created_at desc);
+create index if not exists ix_repairs_sla on public.asset_repairs (sla_due_at) where status &lt;&gt; &#x27;closed&#x27;;
+create index if not exists ix_repairs_room on public.asset_repairs (room_id);
+
+create table if not exists public.repair_events (
+  id          bigserial primary key,
+  repair_id   uuid not null references public.asset_repairs (id) on delete cascade,
+  from_status text,
+  to_status   text,
+  action      text not null,                 -- accept/assign/transfer/hold/resume/start/complete/confirm/reject/comment
+  actor_id    uuid references public.profiles (id),
+  note        text,
+  created_at  timestamptz not null default now()
+);
+
+create index if not exists ix_repair_events_repair on public.repair_events (repair_id, created_at);
+
+-- -----------------------------------------------------------------------------
+-- 6. 房间调拨与合并
+-- -----------------------------------------------------------------------------
+
+create table if not exists public.room_transfers (
+  id            uuid primary key default gen_random_uuid(),
+  transfer_no   text not null unique,
+  from_room_id  uuid not null references public.rooms (id),
+  to_room_id    uuid not null references public.rooms (id),
+  reason        text not null,
+  status        text not null default &#x27;pending&#x27; check (status in (&#x27;pending&#x27;, &#x27;approved&#x27;, &#x27;rejected&#x27;, &#x27;cancelled&#x27;)),
+  applicant_id  uuid not null references public.profiles (id),
+  approver_id   uuid references public.profiles (id),
+  approved_at   timestamptz,
+  created_at    timestamptz not null default now(),
+  updated_at    timestamptz not null default now(),
+  check (from_room_id &lt;&gt; to_room_id)
+);
+
+create table if not exists public.room_transfer_items (
+  id          uuid primary key default gen_random_uuid(),
+  transfer_id uuid not null references public.room_transfers (id) on delete cascade,
+  asset_id    uuid not null references public.assets (id),
+  qty         int not null check (qty &gt; 0),
+  unique (transfer_id, asset_id)
+);
+
+-- -----------------------------------------------------------------------------
+-- 7. 教学：课表、冲突、冻结、调窜课
+-- -----------------------------------------------------------------------------
+
+create table if not exists public.schedules (
+  id              uuid primary key default gen_random_uuid(),
+  semester_id     uuid not null references public.semesters (id) on delete cascade,
+  class_id        uuid not null references public.classes (id) on delete restrict,
+  course_name     text not null,
+  teacher_id      uuid not null references public.profiles (id) on delete restrict,
+  room_text       text,                       -- 教室/实训室名称（导入时按文本匹配冲突）
+  weekday         smallint not null check (weekday between 1 and 7),
+  start_time      time not null,
+  end_time        time not null,
+  weeks_start     smallint not null default 1 check (weeks_start between 1 and 30),
+  weeks_end       smallint not null default 18 check (weeks_end between 1 and 30),
+  override_approved boolean not null default false, -- 冲突特批放行标记
+  note            text,
+  created_by      uuid references public.profiles (id),
+  created_at      timestamptz not null default now(),
+  updated_at      timestamptz not null default now(),
+  check (end_time &gt; start_time),
+  check (weeks_end &gt;= weeks_start)
+);
+
+create index if not exists ix_schedules_semester on public.schedules (semester_id, weekday, start_time);
+create index if not exists ix_schedules_class on public.schedules (class_id);
+create index if not exists ix_schedules_teacher on public.schedules (teacher_id);
+
+create table if not exists public.schedule_import_batches (
+  id             uuid primary key default gen_random_uuid(),
+  file_name      text not null,
+  semester_id    uuid not null references public.semesters (id) on delete cascade,
+  total_rows     int not null default 0,
+  imported_rows  int not null default 0,
+  conflict_rows  int not null default 0,
+  report_path    text,
+  created_by     uuid references public.profiles (id),
+  created_at     timestamptz not null default now()
+);
+
+create table if not exists public.schedule_conflicts (
+  id            uuid primary key default gen_random_uuid(),
+  batch_id      uuid references public.schedule_import_batches (id) on delete cascade,
+  semester_id   uuid not null references public.semesters (id) on delete cascade,
+  class_id      uuid references public.classes (id),
+  teacher_id    uuid references public.profiles (id),
+  conflict_type text not null,               -- class / teacher / room / freeze / multi
+  detail        jsonb not null default &#x27;{}&#x27;::jsonb, -- {row, conflicts}
+  status        text not null default &#x27;pending&#x27;
+                  check (status in (&#x27;pending&#x27;, &#x27;approved&#x27;, &#x27;rejected&#x27;, &#x27;blocked&#x27;)),
+  resolved_by   uuid references public.profiles (id),
+  resolved_at   timestamptz,
+  note          text,
+  created_at    timestamptz not null default now()
+);
+
+create index if not exists ix_conflicts_status on public.schedule_conflicts (semester_id, status);
+
+-- 调窜课申请：冻结粒度为 班级 + 教师
+create table if not exists public.schedule_changes (
+  id                  uuid primary key default gen_random_uuid(),
+  semester_id         uuid not null references public.semesters (id) on delete cascade,
+  teacher_id          uuid not null references public.profiles (id),
+  class_id            uuid not null references public.classes (id),
+  course_name         text not null,
+  schedule_id         uuid references public.schedules (id),
+  original_date       date not null,
+  original_start      time,
+  original_end        time,
+  target_date         date not null,
+  target_start        time not null,
+  target_end          time not null,
+  target_room         text,
+  reason              text not null,
+  status              text not null default &#x27;pending_academic&#x27;
+                        check (status in (&#x27;pending_academic&#x27;, &#x27;pending_admin&#x27;, &#x27;approved&#x27;, &#x27;rejected&#x27;, &#x27;cancelled&#x27;)),
+  academic_approver   uuid references public.profiles (id),
+  academic_at         timestamptz,
+  admin_approver      uuid references public.profiles (id),
+  admin_at            timestamptz,
+  decision_note       text,
+  created_at          timestamptz not null default now(),
+  updated_at          timestamptz not null default now(),
+  check (target_end &gt; target_start)
+);
+
+create table if not exists public.schedule_freezes (
+  id           uuid primary key default gen_random_uuid(),
+  semester_id  uuid not null references public.semesters (id) on delete cascade,
+  class_id     uuid references public.classes (id),
+  teacher_id   uuid references public.profiles (id),
+  change_id    uuid references public.schedule_changes (id) on delete cascade,
+  starts_at    timestamptz not null default now(),
+  ends_at      timestamptz not null default &#x27;infinity&#x27;,
+  is_active    boolean not null default true,
+  reason       text,
+  created_at   timestamptz not null default now()
+);
+
+create index if not exists ix_freezes_active
+  on public.schedule_freezes (semester_id, class_id, teacher_id) where is_active;
+
+-- 一次性调课结果（学期模板不变，生效课表 = schedules + 当日 overrides）
+create table if not exists public.schedule_overrides (
+  id            uuid primary key default gen_random_uuid(),
+  change_id     uuid references public.schedule_changes (id) on delete set null,
+  semester_id   uuid not null references public.semesters (id) on delete cascade,
+  class_id      uuid not null references public.classes (id) on delete cascade,
+  course_name   text not null,
+  teacher_id    uuid not null references public.profiles (id),
+  original_date date not null,
+  new_date      date not null,
+  new_start     time not null,
+  new_end       time not null,
+  room_text     text,
+  created_at    timestamptz not null default now(),
+  check (new_end &gt; new_start)
+);
+
+-- -----------------------------------------------------------------------------
+-- 8. 教学：出勤、请假、上传授权
+-- -----------------------------------------------------------------------------
+
+create table if not exists public.attendance_records (
+  id          uuid primary key default gen_random_uuid(),
+  semester_id uuid not null references public.semesters (id) on delete cascade,
+  class_id    uuid not null references public.classes (id) on delete cascade,
+  course_name text not null,
+  attend_date date not null,
+  student_id  uuid not null references public.profiles (id) on delete cascade,
+  status      text not null check (status in (&#x27;present&#x27;, &#x27;late&#x27;, &#x27;early_leave&#x27;, &#x27;absent&#x27;, &#x27;excused&#x27;)),
+  source      text not null default &#x27;teacher&#x27; check (source in (&#x27;teacher&#x27;, &#x27;granted_student&#x27;)),
+  recorded_by uuid references public.profiles (id),
+  note        text,
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now(),
+  unique (class_id, course_name, attend_date, student_id)
+);
+
+create index if not exists ix_attendance_student_date on public.attendance_records (student_id, attend_date);
+create index if not exists ix_attendance_class_date on public.attendance_records (class_id, attend_date);
+
+create table if not exists public.leave_requests (
+  id            uuid primary key default gen_random_uuid(),
+  student_id    uuid not null references public.profiles (id) on delete cascade,
+  class_id      uuid not null references public.classes (id) on delete cascade,
+  start_date    date not null,
+  end_date      date not null,
+  leave_type    text not null default &#x27;personal&#x27;, -- personal / sick / official / other
+  reason        text not null,
+  attachment    text,
+  status        text not null default &#x27;pending&#x27; check (status in (&#x27;pending&#x27;, &#x27;approved&#x27;, &#x27;rejected&#x27;, &#x27;cancelled&#x27;)),
+  approver_id   uuid references public.profiles (id),
+  decided_at    timestamptz,
+  decision_note text,
+  created_at    timestamptz not null default now(),
+  check (end_date &gt;= start_date)
+);
+
+create index if not exists ix_leave_status on public.leave_requests (class_id, status);
+
+create table if not exists public.upload_grants (
+  id          uuid primary key default gen_random_uuid(),
+  student_id  uuid not null references public.profiles (id) on delete cascade,
+  class_id    uuid not null references public.classes (id) on delete cascade,
+  granted_by  uuid references public.profiles (id),
+  granted_at  timestamptz not null default now(),
+  revoked_by  uuid references public.profiles (id),
+  revoked_at  timestamptz,
+  is_active   boolean not null default true,
+  unique (student_id, class_id)
+);
+
+-- -----------------------------------------------------------------------------
+-- 9. 教师任务
+-- -----------------------------------------------------------------------------
+
+create table if not exists public.task_import_batches (
+  id          uuid primary key default gen_random_uuid(),
+  file_name   text not null,
+  total_rows  int not null default 0,
+  success_rows int not null default 0,
+  failed_rows  int not null default 0,
+  report_path text,
+  created_by  uuid references public.profiles (id),
+  created_at  timestamptz not null default now()
+);
+
+create table if not exists public.teaching_tasks (
+  id             uuid primary key default gen_random_uuid(),
+  title          text not null,
+  description    text,
+  assignee_id    uuid not null references public.profiles (id),
+  start_at       timestamptz,
+  due_at         timestamptz not null,
+  priority       text not null default &#x27;normal&#x27; check (priority in (&#x27;low&#x27;, &#x27;normal&#x27;, &#x27;high&#x27;, &#x27;urgent&#x27;)),
+  class_id       uuid references public.classes (id) on delete set null,
+  course_name    text,
+  status         text not null default &#x27;pending&#x27; check (status in (&#x27;pending&#x27;, &#x27;in_progress&#x27;, &#x27;completed&#x27;, &#x27;cancelled&#x27;)),
+  completed_at   timestamptz,
+  completion_note text,
+  attachments    jsonb not null default &#x27;[]&#x27;::jsonb,
+  batch_id       uuid references public.task_import_batches (id) on delete set null,
+  created_by     uuid references public.profiles (id),
+  created_at     timestamptz not null default now(),
+  updated_at     timestamptz not null default now()
+);
+
+create index if not exists ix_tasks_assignee_due on public.teaching_tasks (assignee_id, due_at);
+create index if not exists ix_tasks_status on public.teaching_tasks (status, due_at);
+
+-- -----------------------------------------------------------------------------
+-- 10. 常用索引
+-- -----------------------------------------------------------------------------
+
+create index if not exists ix_operation_log_created on public.operation_log (created_at desc);
+create index if not exists ix_operation_log_actor on public.operation_log (actor_id, created_at desc);
+create index if not exists ix_operation_log_module on public.operation_log (module, created_at desc);
+create index if not exists ix_export_log_created on public.export_log (created_at desc);
+create index if not exists ix_export_log_actor on public.export_log (actor_id, created_at desc);
+
+commit;
+</textarea>
+</section><section class="panel" data-i="1">
+  <div class="panel-head"><div><h2>002 数据库函数与触发器</h2><p>库存校验、审批、课表、日志、归档等函数。</p></div>
+  <div class="actions"><button class="copy" data-i="1">复制本段 SQL</button><span class="state" data-state="1"></span></div></div>
+  <textarea spellcheck="false" readonly data-sql="1">-- =============================================================================
+-- 健康科技学院综合管理系统 · 002 函数与触发器
+-- 约定：
+--   1) 读权限由 RLS 兜底；写操作分两类：
+--      - 用户自助且低风险：SECURITY DEFINER 函数 + auth.uid() 校验，授予 authenticated；
+--      - 管理类敏感写：只授予 service_role，由 Edge Function 传入并校验 p_actor。
+--   2) 所有敏感函数都显式接收 p_actor，并写入 operation_log。
+--   3) search_path 固定，避免 SECURITY DEFINER 被劫持。
+-- =============================================================================
+
+begin;
+
+-- -----------------------------------------------------------------------------
+-- 0. 通用：updated_at、日志、通知、操作人校验
+-- -----------------------------------------------------------------------------
+
+create or replace function public.fn_touch_updated_at()
+returns trigger
+language plpgsql
+as $$
+begin
+  new.updated_at := now();
+  return new;
+end;
+$$;
+
+do $$
+declare t text;
+begin
+  foreach t in array array[&#x27;profiles&#x27;,&#x27;classes&#x27;,&#x27;rooms&#x27;,&#x27;assets&#x27;,&#x27;room_assets&#x27;,&#x27;asset_loans&#x27;,
+                           &#x27;asset_repairs&#x27;,&#x27;room_transfers&#x27;,&#x27;schedules&#x27;,&#x27;attendance_records&#x27;,
+                           &#x27;schedule_changes&#x27;,&#x27;teaching_tasks&#x27;]
+  loop
+    execute format(&#x27;drop trigger if exists trg_touch_%1$s on public.%1$s&#x27;, t);
+    execute format(
+      &#x27;create trigger trg_touch_%1$s before update on public.%1$s
+       for each row execute function public.fn_touch_updated_at()&#x27;, t);
+  end loop;
+end $$;
+
+create or replace function public.fn_write_log(
+  p_actor uuid,
+  p_action text,
+  p_module text,
+  p_entity text default null,
+  p_entity_id text default null,
+  p_detail jsonb default &#x27;{}&#x27;::jsonb
+) returns void
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare v_name text;
+begin
+  select full_name into v_name from public.profiles where id = p_actor;
+  insert into public.operation_log (actor_id, actor_name, action, module, entity, entity_id, detail)
+  values (p_actor, v_name, p_action, p_module, p_entity, p_entity_id, coalesce(p_detail, &#x27;{}&#x27;::jsonb));
+end;
+$$;
+
+create or replace function public.fn_notify(
+  p_user uuid,
+  p_title text,
+  p_body text,
+  p_category text,
+  p_ref_table text default null,
+  p_ref_id text default null
+) returns void
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  insert into public.notifications (user_id, title, body, category, ref_table, ref_id)
+  values (p_user, p_title, p_body, p_category, p_ref_table, p_ref_id)
+  on conflict (user_id, category, ref_id) do nothing;
+end;
+$$;
+
+create or replace function public.fn_assert_actor(p_actor uuid, p_allowed text[])
+returns public.app_role
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare v_role public.app_role; v_active boolean;
+begin
+  if p_actor is null then
+    raise exception &#x27;缺少操作人 actor_uid&#x27; using errcode = &#x27;28000&#x27;;
+  end if;
+  select role, is_active into v_role, v_active from public.profiles where id = p_actor;
+  if not found then
+    raise exception &#x27;操作人不存在&#x27; using errcode = &#x27;28000&#x27;;
+  end if;
+  if not v_active then
+    raise exception &#x27;操作人已停用&#x27; using errcode = &#x27;28000&#x27;;
+  end if;
+  if p_allowed is not null and not (v_role::text = any (p_allowed)) then
+    raise exception &#x27;当前角色 % 无此操作权限&#x27;, v_role using errcode = &#x27;42501&#x27;;
+  end if;
+  return v_role;
+end;
+$$;
+
+-- -----------------------------------------------------------------------------
+-- 1. RLS 辅助函数（只读、STABLE、SECURITY DEFINER）
+-- -----------------------------------------------------------------------------
+
+create or replace function public.current_role()
+returns public.app_role
+language sql stable security definer
+set search_path = public, pg_temp
+as $$
+  select coalesce(
+    (select p.role from public.profiles p where p.id = auth.uid()),
+    &#x27;student&#x27;::public.app_role
+  );
+$$;
+
+create or replace function public.is_active_user()
+returns boolean
+language sql stable security definer
+set search_path = public, pg_temp
+as $$
+  select coalesce((select p.is_active from public.profiles p where p.id = auth.uid()), false);
+$$;
+
+create or replace function public.is_admin()
+returns boolean
+language sql stable security definer
+set search_path = public, pg_temp
+as $$ select public.current_role() = &#x27;admin&#x27;::public.app_role $$;
+
+-- 教务 = admin + academic（教学域）
+create or replace function public.is_academic()
+returns boolean
+language sql stable security definer
+set search_path = public, pg_temp
+as $$ select public.current_role() in (&#x27;admin&#x27;::public.app_role, &#x27;academic&#x27;::public.app_role) $$;
+
+-- 当前用户可见的班级集合：教师授课班级 ∪ 学生本班
+create or replace function public.my_class_ids()
+returns setof uuid
+language sql stable security definer
+set search_path = public, pg_temp
+as $$
+  select tc.class_id from public.teacher_classes tc where tc.teacher_id = auth.uid()
+  union
+  select s.class_id from public.schedules s where s.teacher_id = auth.uid()
+  union
+  select p.class_id from public.profiles p where p.id = auth.uid() and p.class_id is not null
+$$;
+
+create or replace function public.can_view_class(p_class uuid)
+returns boolean
+language sql stable security definer
+set search_path = public, pg_temp
+as $$
+  select public.is_academic() or p_class in (select public.my_class_ids());
+$$;
+
+-- -----------------------------------------------------------------------------
+-- 2. 账号守卫：禁止前端直接提权 / 改范围 / 改工号
+-- -----------------------------------------------------------------------------
+
+create or replace function public.fn_guard_profile()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  -- 服务端（Edge Function / service_role）可写
+  if coalesce(auth.role(), &#x27;&#x27;) = &#x27;service_role&#x27; then
+    return new;
+  end if;
+
+  if tg_op = &#x27;UPDATE&#x27; then
+    if new.role is distinct from old.role
+       or new.data_scope is distinct from old.data_scope
+       or new.class_id is distinct from old.class_id
+       or new.is_active is distinct from old.is_active
+       or new.login_no is distinct from old.login_no then
+      raise exception &#x27;敏感字段仅允许管理员通过 Edge Function 修改&#x27; using errcode = &#x27;42501&#x27;;
+    end if;
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_guard_profile on public.profiles;
+create trigger trg_guard_profile
+before insert or update on public.profiles
+for each row execute function public.fn_guard_profile();
+
+create or replace function public.fn_derive_scope()
+returns trigger
+language plpgsql
+as $$
+begin
+  new.data_scope := case new.role
+    when &#x27;admin&#x27; then &#x27;school&#x27;::public.data_scope
+    when &#x27;academic&#x27; then &#x27;school&#x27;::public.data_scope
+    when &#x27;teacher&#x27; then &#x27;class&#x27;::public.data_scope
+    else &#x27;self&#x27;::public.data_scope
+  end;
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_derive_scope on public.profiles;
+create trigger trg_derive_scope
+before insert or update of role on public.profiles
+for each row execute function public.fn_derive_scope();
+
+-- 姓名/名称变更留痕
+create or replace function public.fn_log_name_change()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  if new.name is distinct from old.name then
+    insert into public.name_change_history (entity_type, entity_id, old_name, new_name, actor_id)
+    values (
+      case tg_table_name when &#x27;classes&#x27; then &#x27;class&#x27; when &#x27;rooms&#x27; then &#x27;room&#x27; else &#x27;asset&#x27; end,
+      new.id, old.name, new.name, auth.uid()
+    );
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_name_history_classes on public.classes;
+create trigger trg_name_history_classes
+after update of name on public.classes
+for each row execute function public.fn_log_name_change();
+
+drop trigger if exists trg_name_history_rooms on public.rooms;
+create trigger trg_name_history_rooms
+after update of name on public.rooms
+for each row execute function public.fn_log_name_change();
+
+drop trigger if exists trg_name_history_assets on public.assets;
+create trigger trg_name_history_assets
+after update of name on public.assets
+for each row execute function public.fn_log_name_change();
+
+-- -----------------------------------------------------------------------------
+-- 3. 库存口径：Σ room_assets.qty ≤ asset.quantity
+-- -----------------------------------------------------------------------------
+
+create or replace function public.fn_check_room_asset_sum()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare v_asset uuid; v_total int; v_limit int;
+begin
+  v_asset := coalesce(new.asset_id, old.asset_id);
+  select coalesce(sum(qty), 0) into v_total from public.room_assets where asset_id = v_asset;
+  select quantity into v_limit from public.assets where id = v_asset;
+  if v_total &gt; coalesce(v_limit, 0) then
+    raise exception &#x27;房间分布合计 % 超过资产总量 %（资产 %）&#x27;, v_total, v_limit, v_asset
+      using errcode = &#x27;23514&#x27;;
+  end if;
+  return null;
+end;
+$$;
+
+drop trigger if exists trg_room_asset_sum_ins on public.room_assets;
+create trigger trg_room_asset_sum_ins
+after insert or update of qty, asset_id on public.room_assets
+for each row execute function public.fn_check_room_asset_sum();
+
+drop trigger if exists trg_room_asset_sum_del on public.room_assets;
+create trigger trg_room_asset_sum_del
+after delete on public.room_assets
+for each row execute function public.fn_check_room_asset_sum();
+
+create or replace function public.fn_check_asset_quantity()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare v_total int;
+begin
+  select coalesce(sum(qty), 0) into v_total from public.room_assets where asset_id = new.id;
+  if new.quantity &lt; v_total then
+    raise exception &#x27;资产总量 % 不能小于已分布数量 %&#x27;, new.quantity, v_total using errcode = &#x27;23514&#x27;;
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_check_asset_quantity on public.assets;
+create trigger trg_check_asset_quantity
+before update of quantity on public.assets
+for each row execute function public.fn_check_asset_quantity();
+
+-- -----------------------------------------------------------------------------
+-- 4. 借出：提交预占 → 审批扣减 → 整借整还
+-- -----------------------------------------------------------------------------
+
+create sequence if not exists public.seq_loan_no;
+create sequence if not exists public.seq_repair_no;
+create sequence if not exists public.seq_transfer_no;
+
+create or replace function public.fn_loan_submit(
+  p_actor uuid,
+  p_room_id uuid,
+  p_borrow_at timestamptz,
+  p_due_at timestamptz,
+  p_purpose text,
+  p_items jsonb
+) returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_loan uuid; v_item record; v_ra public.room_assets; v_no text; v_total int := 0;
+begin
+  if auth.uid() is null or auth.uid() &lt;&gt; p_actor then
+    raise exception &#x27;actor_uid 与登录用户不一致&#x27; using errcode = &#x27;42501&#x27;;
+  end if;
+  perform public.fn_assert_actor(p_actor, array[&#x27;admin&#x27;,&#x27;academic&#x27;,&#x27;teacher&#x27;,&#x27;student&#x27;]);
+
+  if p_due_at &lt;= p_borrow_at then raise exception &#x27;预计归还时间必须晚于借出时间&#x27;; end if;
+  if coalesce(trim(p_purpose), &#x27;&#x27;) = &#x27;&#x27; then raise exception &#x27;用途不能为空&#x27;; end if;
+  if jsonb_typeof(p_items) &lt;&gt; &#x27;array&#x27; or jsonb_array_length(p_items) = 0 then
+    raise exception &#x27;借出明细不能为空&#x27;;
+  end if;
+  if not exists (select 1 from public.rooms where id = p_room_id and deleted_at is null) then
+    raise exception &#x27;房间不存在或已停用&#x27;;
+  end if;
+
+  v_no := &#x27;J&#x27; || to_char(now(), &#x27;YYYYMMDD&#x27;) || lpad(nextval(&#x27;public.seq_loan_no&#x27;)::text, 4, &#x27;0&#x27;);
+
+  insert into public.asset_loans (loan_no, applicant_id, room_id, borrow_at, due_at, purpose, status)
+  values (v_no, p_actor, p_room_id, p_borrow_at, p_due_at, trim(p_purpose), &#x27;pending&#x27;)
+  returning id into v_loan;
+
+  -- 同一资产多行先合并，并按 asset_id 排序加锁，避免死锁
+  for v_item in
+    select (x -&gt;&gt; &#x27;asset_id&#x27;)::uuid as asset_id, sum((x -&gt;&gt; &#x27;qty&#x27;)::int) as qty
+    from jsonb_array_elements(p_items) x
+    group by 1 order by 1
+  loop
+    if v_item.qty is null or v_item.qty &lt;= 0 then raise exception &#x27;借出数量必须为正整数&#x27;; end if;
+
+    select * into v_ra from public.room_assets
+    where room_id = p_room_id and asset_id = v_item.asset_id
+    for update;
+
+    if not found then raise exception &#x27;房间内不存在该资产（asset_id=%）&#x27;, v_item.asset_id; end if;
+    if v_ra.qty - v_ra.reserved_qty &lt; v_item.qty then
+      raise exception &#x27;可用数量不足：资产 % 可用 %，申请 %&#x27;,
+        v_item.asset_id, v_ra.qty - v_ra.reserved_qty, v_item.qty using errcode = &#x27;23514&#x27;;
+    end if;
+
+    update public.room_assets
+       set reserved_qty = reserved_qty + v_item.qty, updated_at = now()
+     where id = v_ra.id;
+
+    insert into public.asset_loan_items (loan_id, asset_id, qty)
+    values (v_loan, v_item.asset_id, v_item.qty);
+
+    v_total := v_total + v_item.qty;
+  end loop;
+
+  perform public.fn_write_log(p_actor, &#x27;submit&#x27;, &#x27;loan&#x27;, &#x27;asset_loan&#x27;, v_loan::text,
+    jsonb_build_object(&#x27;loan_no&#x27;, v_no, &#x27;room_id&#x27;, p_room_id, &#x27;total_qty&#x27;, v_total));
+
+  return jsonb_build_object(&#x27;ok&#x27;, true, &#x27;loan_id&#x27;, v_loan, &#x27;loan_no&#x27;, v_no);
+exception
+  when others then
+    raise;
+end;
+$$;
+
+create or replace function public.fn_loan_decide(
+  p_actor uuid,
+  p_loan_id uuid,
+  p_approve boolean,
+  p_reason text default null
+) returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_loan public.asset_loans; v_item record; v_ra public.room_assets; v_role public.app_role;
+begin
+  v_role := public.fn_assert_actor(p_actor, array[&#x27;admin&#x27;]);
+
+  select * into v_loan from public.asset_loans where id = p_loan_id for update;
+  if not found then raise exception &#x27;借出单不存在&#x27;; end if;
+  if v_loan.status &lt;&gt; &#x27;pending&#x27; then raise exception &#x27;当前状态 % 不可审批&#x27;, v_loan.status; end if;
+
+  for v_item in
+    select asset_id, qty from public.asset_loan_items where loan_id = p_loan_id order by asset_id
+  loop
+    select * into v_ra from public.room_assets
+    where room_id = v_loan.room_id and asset_id = v_item.asset_id
+    for update;
+
+    if not found then raise exception &#x27;房间分布记录丢失&#x27;; end if;
+
+    if p_approve then
+      if v_ra.qty &lt; v_item.qty then
+        raise exception &#x27;实物数量不足，无法通过审批&#x27;;
+      end if;
+      update public.room_assets
+         set qty = qty - v_item.qty,
+             reserved_qty = reserved_qty - v_item.qty,
+             updated_at = now()
+       where id = v_ra.id;
+    else
+      update public.room_assets
+         set reserved_qty = greatest(reserved_qty - v_item.qty, 0),
+             updated_at = now()
+       where id = v_ra.id;
+    end if;
+  end loop;
+
+  update public.asset_loans
+     set status = case when p_approve then &#x27;approved&#x27; else &#x27;rejected&#x27; end,
+         approver_id = p_actor,
+         approved_at = now(),
+         reject_reason = case when p_approve then null else p_reason end
+   where id = p_loan_id;
+
+  perform public.fn_write_log(p_actor, case when p_approve then &#x27;approve&#x27; else &#x27;reject&#x27; end,
+    &#x27;loan&#x27;, &#x27;asset_loan&#x27;, p_loan_id::text, jsonb_build_object(&#x27;reason&#x27;, p_reason));
+  perform public.fn_notify(v_loan.applicant_id,
+    case when p_approve then &#x27;借出申请已通过&#x27; else &#x27;借出申请被驳回&#x27; end,
+    coalesce(p_reason, &#x27;请到借出记录查看详情&#x27;),
+    &#x27;loan_decision&#x27;, &#x27;asset_loans&#x27;, p_loan_id::text);
+
+  return jsonb_build_object(&#x27;ok&#x27;, true, &#x27;status&#x27;, case when p_approve then &#x27;approved&#x27; else &#x27;rejected&#x27; end);
+end;
+$$;
+
+create or replace function public.fn_loan_return(p_actor uuid, p_loan_id uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare v_loan public.asset_loans; v_item record; v_ra public.room_assets; v_uid uuid := coalesce(auth.uid(), p_actor);
+begin
+  if v_uid is null then raise exception &#x27;未登录&#x27;; end if;
+
+  select * into v_loan from public.asset_loans where id = p_loan_id for update;
+  if not found then raise exception &#x27;借出单不存在&#x27;; end if;
+  if not (v_uid = v_loan.applicant_id or public.fn_assert_actor(v_uid, array[&#x27;admin&#x27;]) = &#x27;admin&#x27;) then
+    raise exception &#x27;无权归还该借出单&#x27; using errcode = &#x27;42501&#x27;;
+  end if;
+  if v_loan.status not in (&#x27;approved&#x27;, &#x27;overdue&#x27;) then
+    raise exception &#x27;状态 % 不可归还&#x27;, v_loan.status;
+  end if;
+
+  for v_item in
+    select asset_id, qty from public.asset_loan_items where loan_id = p_loan_id order by asset_id
+  loop
+    select * into v_ra from public.room_assets
+    where room_id = v_loan.room_id and asset_id = v_item.asset_id
+    for update;
+    if not found then raise exception &#x27;房间分布记录丢失&#x27;; end if;
+    update public.room_assets
+       set qty = qty + v_item.qty, updated_at = now()
+     where id = v_ra.id;
+  end loop;
+
+  update public.asset_loans
+     set status = &#x27;returned&#x27;, returned_at = now()
+   where id = p_loan_id;
+
+  perform public.fn_write_log(v_uid, &#x27;return&#x27;, &#x27;loan&#x27;, &#x27;asset_loan&#x27;, p_loan_id::text, &#x27;{}&#x27;::jsonb);
+  return jsonb_build_object(&#x27;ok&#x27;, true, &#x27;status&#x27;, &#x27;returned&#x27;);
+end;
+$$;
+
+-- -----------------------------------------------------------------------------
+-- 5. 报修：编号、SLA、状态机
+-- -----------------------------------------------------------------------------
+
+create or replace function public.fn_repair_before_insert()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare v_hours int;
+begin
+  if new.repair_no is null or new.repair_no = &#x27;&#x27; then
+    new.repair_no := &#x27;W&#x27; || to_char(now(), &#x27;YYYYMMDD&#x27;) || lpad(nextval(&#x27;public.seq_repair_no&#x27;)::text, 4, &#x27;0&#x27;);
+  end if;
+  if new.sla_due_at is null then
+    select case when new.urgency = &#x27;urgent&#x27; then repair_sla_urgent_hours else repair_sla_normal_hours end
+      into v_hours from public.site_config where id = 1;
+    new.sla_due_at := coalesce(new.created_at, now()) + make_interval(hours =&gt; coalesce(v_hours, 72));
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_repair_before_insert on public.asset_repairs;
+create trigger trg_repair_before_insert
+before insert on public.asset_repairs
+for each row execute function public.fn_repair_before_insert();
+
+create or replace function public.fn_repair_transition(
+  p_actor uuid,
+  p_repair_id uuid,
+  p_action text,
+  p_payload jsonb default &#x27;{}&#x27;::jsonb
+) returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_r public.asset_repairs; v_role public.app_role; v_prev text;
+  v_assignee uuid; v_note text; v_cost numeric(12,2); v_sat int;
+begin
+  v_role := public.fn_assert_actor(p_actor, array[&#x27;admin&#x27;,&#x27;academic&#x27;,&#x27;teacher&#x27;]);
+  select * into v_r from public.asset_repairs where id = p_repair_id for update;
+  if not found then raise exception &#x27;报修单不存在&#x27;; end if;
+
+  -- 处理人校验：管理员/教务可全部操作；维修负责人可 start/complete/hold/resume/comment
+  if not (v_role in (&#x27;admin&#x27;,&#x27;academic&#x27;) or p_actor = v_r.assignee_id or p_actor = v_r.reporter_id) then
+    raise exception &#x27;无权处理该报修单&#x27; using errcode = &#x27;42501&#x27;;
+  end if;
+
+  v_prev := v_r.status;
+  v_note := nullif(trim(coalesce(p_payload -&gt;&gt; &#x27;note&#x27;, &#x27;&#x27;)), &#x27;&#x27;);
+  v_assignee := nullif(p_payload -&gt;&gt; &#x27;assignee_id&#x27;, &#x27;&#x27;)::uuid;
+  v_cost := nullif(p_payload -&gt;&gt; &#x27;cost&#x27;, &#x27;&#x27;)::numeric;
+  v_sat := nullif(p_payload -&gt;&gt; &#x27;satisfaction&#x27;, &#x27;&#x27;)::int;
+
+  case p_action
+    when &#x27;accept&#x27; then
+      if v_r.status &lt;&gt; &#x27;submitted&#x27; then raise exception &#x27;仅待受理单可受理&#x27;; end if;
+      update public.asset_repairs set status = &#x27;accepted&#x27;, accepted_at = now() where id = p_repair_id;
+    when &#x27;reject&#x27; then
+      if v_r.status not in (&#x27;submitted&#x27;,&#x27;accepted&#x27;,&#x27;assigned&#x27;) then raise exception &#x27;当前状态不可驳回&#x27;; end if;
+      update public.asset_repairs set status = &#x27;rejected&#x27;, closed_at = now() where id = p_repair_id;
+    when &#x27;assign&#x27;, &#x27;transfer&#x27; then
+      if v_role not in (&#x27;admin&#x27;,&#x27;academic&#x27;) then raise exception &#x27;仅管理员可派单/转派&#x27;; end if;
+      if v_assignee is null then raise exception &#x27;必须指定维修负责人&#x27;; end if;
+      if not exists (select 1 from public.profiles where id = v_assignee and is_active) then
+        raise exception &#x27;维修负责人不存在或已停用&#x27;;
+      end if;
+      update public.asset_repairs
+         set status = &#x27;assigned&#x27;, assignee_id = v_assignee
+       where id = p_repair_id;
+      perform public.fn_notify(v_assignee, &#x27;收到新的维修派单&#x27;,
+        coalesce(v_note, &#x27;请及时处理&#x27;), &#x27;repair_assign&#x27;, &#x27;asset_repairs&#x27;, p_repair_id::text);
+    when &#x27;hold&#x27; then
+      if v_r.status not in (&#x27;accepted&#x27;,&#x27;assigned&#x27;,&#x27;repairing&#x27;) then raise exception &#x27;当前状态不可挂起&#x27;; end if;
+      update public.asset_repairs set status = &#x27;on_hold&#x27; where id = p_repair_id;
+    when &#x27;resume&#x27; then
+      if v_r.status &lt;&gt; &#x27;on_hold&#x27; then raise exception &#x27;仅挂起状态可恢复&#x27;; end if;
+      update public.asset_repairs set status = &#x27;assigned&#x27; where id = p_repair_id;
+    when &#x27;start&#x27; then
+      if v_r.status &lt;&gt; &#x27;assigned&#x27; then raise exception &#x27;仅已派单可开始维修&#x27;; end if;
+      update public.asset_repairs set status = &#x27;repairing&#x27; where id = p_repair_id;
+    when &#x27;complete&#x27; then
+      if v_r.status &lt;&gt; &#x27;repairing&#x27; then raise exception &#x27;仅维修中可提交完成&#x27;; end if;
+      update public.asset_repairs
+         set status = &#x27;pending_confirm&#x27;, cost = coalesce(v_cost, cost)
+       where id = p_repair_id;
+      perform public.fn_notify(v_r.reporter_id, &#x27;报修已完成，请确认&#x27;,
+        coalesce(v_note, &#x27;请查看维修结果并评价&#x27;), &#x27;repair_confirm&#x27;, &#x27;asset_repairs&#x27;, p_repair_id::text);
+    when &#x27;confirm&#x27; then
+      if v_r.status &lt;&gt; &#x27;pending_confirm&#x27; then raise exception &#x27;当前状态不可确认&#x27;; end if;
+      if p_actor &lt;&gt; v_r.reporter_id and v_role &lt;&gt; &#x27;admin&#x27; then raise exception &#x27;仅报修人可确认&#x27;; end if;
+      if v_sat is null or v_sat not between 1 and 5 then raise exception &#x27;满意度需为 1-5&#x27;; end if;
+      update public.asset_repairs
+         set status = &#x27;closed&#x27;, satisfaction = v_sat, satisfaction_note = v_note, closed_at = now()
+       where id = p_repair_id;
+    when &#x27;close&#x27; then
+      if v_role &lt;&gt; &#x27;admin&#x27; then raise exception &#x27;仅管理员可强制关闭&#x27;; end if;
+      update public.asset_repairs set status = &#x27;closed&#x27;, closed_at = now() where id = p_repair_id;
+    when &#x27;comment&#x27; then
+      null; -- 仅记录事件
+    else
+      raise exception &#x27;未知操作 %&#x27;, p_action;
+  end case;
+
+  insert into public.repair_events (repair_id, from_status, to_status, action, actor_id, note)
+  select p_repair_id, v_prev, r.status, p_action, p_actor, v_note
+  from public.asset_repairs r where r.id = p_repair_id;
+
+  perform public.fn_write_log(p_actor, p_action, &#x27;repair&#x27;, &#x27;asset_repair&#x27;, p_repair_id::text,
+    jsonb_build_object(&#x27;from&#x27;, v_prev, &#x27;payload&#x27;, p_payload));
+
+  return jsonb_build_object(&#x27;ok&#x27;, true, &#x27;status&#x27;, (select status from public.asset_repairs where id = p_repair_id));
+end;
+$$;
+
+create or replace function public.fn_repair_link(p_actor uuid, p_repair_id uuid, p_asset_id uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare v_r public.asset_repairs; v_a public.assets;
+begin
+  perform public.fn_assert_actor(p_actor, array[&#x27;admin&#x27;,&#x27;academic&#x27;]);
+  select * into v_r from public.asset_repairs where id = p_repair_id for update;
+  if not found then raise exception &#x27;报修单不存在&#x27;; end if;
+  select * into v_a from public.assets where id = p_asset_id;
+  if not found then raise exception &#x27;资产不存在&#x27;; end if;
+  if v_r.asset_id is not null then raise exception &#x27;该报修单已关联资产&#x27;; end if;
+
+  update public.asset_repairs
+     set asset_id = p_asset_id, asset_code = coalesce(asset_code, v_a.code)
+   where id = p_repair_id;
+
+  insert into public.repair_events (repair_id, from_status, to_status, action, actor_id, note)
+  values (p_repair_id, v_r.status, v_r.status, &#x27;link_asset&#x27;, p_actor, &#x27;补录关联资产 &#x27; || coalesce(v_a.code, v_a.name));
+  perform public.fn_write_log(p_actor, &#x27;link&#x27;, &#x27;repair&#x27;, &#x27;asset_repair&#x27;, p_repair_id::text,
+    jsonb_build_object(&#x27;asset_id&#x27;, p_asset_id));
+  return jsonb_build_object(&#x27;ok&#x27;, true, &#x27;asset_id&#x27;, p_asset_id);
+end;
+$$;
+
+-- -----------------------------------------------------------------------------
+-- 6. 房间：合并 / 删除 / 调拨
+-- -----------------------------------------------------------------------------
+
+create or replace function public.fn_room_merge(p_actor uuid, p_from uuid, p_to uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare v_ra record;
+begin
+  perform public.fn_assert_actor(p_actor, array[&#x27;admin&#x27;]);
+  if p_from = p_to then raise exception &#x27;源房间与目标房间不能相同&#x27;; end if;
+  if not exists (select 1 from public.rooms where id = p_from and deleted_at is null) then raise exception &#x27;源房间不存在&#x27;; end if;
+  if not exists (select 1 from public.rooms where id = p_to and deleted_at is null) then raise exception &#x27;目标房间不存在&#x27;; end if;
+  if exists (select 1 from public.room_assets where room_id = p_from and reserved_qty &gt; 0) then
+    raise exception &#x27;源房间存在预占中的借出申请，不能合并&#x27;;
+  end if;
+
+  for v_ra in select asset_id, qty from public.room_assets where room_id = p_from and qty &gt; 0 order by asset_id
+  loop
+    insert into public.room_assets (room_id, asset_id, qty, reserved_qty)
+    values (p_to, v_ra.asset_id, v_ra.qty, 0)
+    on conflict (room_id, asset_id) do update
+      set qty = public.room_assets.qty + excluded.qty, updated_at = now();
+  end loop;
+
+  delete from public.room_assets where room_id = p_from;
+
+  update public.rooms
+     set deleted_at = now(), is_active = false, merged_into = p_to
+   where id = p_from;
+
+  perform public.fn_write_log(p_actor, &#x27;merge&#x27;, &#x27;room&#x27;, &#x27;room&#x27;, p_from::text,
+    jsonb_build_object(&#x27;to&#x27;, p_to));
+  return jsonb_build_object(&#x27;ok&#x27;, true, &#x27;merged_into&#x27;, p_to);
+end;
+$$;
+
+create or replace function public.fn_room_delete(p_actor uuid, p_room_id uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  perform public.fn_assert_actor(p_actor, array[&#x27;admin&#x27;]);
+  if exists (select 1 from public.room_assets where room_id = p_room_id and (qty &gt; 0 or reserved_qty &gt; 0)) then
+    raise exception &#x27;房间内仍有资产或预占，禁止删除；请先调拨或合并&#x27;;
+  end if;
+  update public.rooms set deleted_at = now(), is_active = false where id = p_room_id;
+  perform public.fn_write_log(p_actor, &#x27;delete&#x27;, &#x27;room&#x27;, &#x27;room&#x27;, p_room_id::text, &#x27;{}&#x27;::jsonb);
+  return jsonb_build_object(&#x27;ok&#x27;, true);
+end;
+$$;
+
+create or replace function public.fn_room_transfer_submit(
+  p_actor uuid, p_from uuid, p_to uuid, p_reason text, p_items jsonb
+) returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare v_no text; v_id uuid; v_item record; v_ra public.room_assets;
+begin
+  perform public.fn_assert_actor(p_actor, array[&#x27;admin&#x27;,&#x27;academic&#x27;,&#x27;teacher&#x27;]);
+  if p_from = p_to then raise exception &#x27;源房间与目标房间不能相同&#x27;; end if;
+  if not exists (select 1 from public.rooms where id = p_from and deleted_at is null) then raise exception &#x27;源房间不存在&#x27;; end if;
+  if not exists (select 1 from public.rooms where id = p_to and deleted_at is null) then raise exception &#x27;目标房间不存在&#x27;; end if;
+  if jsonb_array_length(p_items) = 0 then raise exception &#x27;调拨明细不能为空&#x27;; end if;
+
+  v_no := &#x27;T&#x27; || to_char(now(), &#x27;YYYYMMDD&#x27;) || lpad(nextval(&#x27;public.seq_transfer_no&#x27;)::text, 4, &#x27;0&#x27;);
+  insert into public.room_transfers (transfer_no, from_room_id, to_room_id, reason, applicant_id)
+  values (v_no, p_from, p_to, trim(p_reason), p_actor) returning id into v_id;
+
+  for v_item in
+    select (x -&gt;&gt; &#x27;asset_id&#x27;)::uuid asset_id, sum((x -&gt;&gt; &#x27;qty&#x27;)::int) qty
+    from jsonb_array_elements(p_items) x group by 1 order by 1
+  loop
+    select * into v_ra from public.room_assets where room_id = p_from and asset_id = v_item.asset_id for update;
+    if not found then raise exception &#x27;源房间无该资产&#x27;; end if;
+    if v_ra.qty - v_ra.reserved_qty &lt; v_item.qty then
+      raise exception &#x27;可调拨数量不足（预占中数量不可调拨）&#x27;;
+    end if;
+    insert into public.room_transfer_items (transfer_id, asset_id, qty) values (v_id, v_item.asset_id, v_item.qty);
+  end loop;
+
+  perform public.fn_write_log(p_actor, &#x27;submit&#x27;, &#x27;room&#x27;, &#x27;room_transfer&#x27;, v_id::text,
+    jsonb_build_object(&#x27;from&#x27;, p_from, &#x27;to&#x27;, p_to, &#x27;no&#x27;, v_no));
+  return jsonb_build_object(&#x27;ok&#x27;, true, &#x27;transfer_id&#x27;, v_id, &#x27;transfer_no&#x27;, v_no);
+end;
+$$;
+
+create or replace function public.fn_room_transfer_decide(
+  p_actor uuid, p_transfer_id uuid, p_approve boolean, p_note text default null
+) returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare v_t public.room_transfers; v_item record; v_ra public.room_assets;
+begin
+  perform public.fn_assert_actor(p_actor, array[&#x27;admin&#x27;]);
+  select * into v_t from public.room_transfers where id = p_transfer_id for update;
+  if not found then raise exception &#x27;调拨单不存在&#x27;; end if;
+  if v_t.status &lt;&gt; &#x27;pending&#x27; then raise exception &#x27;当前状态不可审批&#x27;; end if;
+
+  if p_approve then
+    for v_item in select asset_id, qty from public.room_transfer_items where transfer_id = p_transfer_id order by asset_id
+    loop
+      select * into v_ra from public.room_assets where room_id = v_t.from_room_id and asset_id = v_item.asset_id for update;
+      if not found or v_ra.qty &lt; v_item.qty then raise exception &#x27;源房间实物不足&#x27;; end if;
+
+      update public.room_assets set qty = qty - v_item.qty, updated_at = now() where id = v_ra.id;
+
+      insert into public.room_assets (room_id, asset_id, qty, reserved_qty)
+      values (v_t.to_room_id, v_item.asset_id, v_item.qty, 0)
+      on conflict (room_id, asset_id) do update
+        set qty = public.room_assets.qty + excluded.qty, updated_at = now();
+    end loop;
+    update public.room_transfers set status = &#x27;approved&#x27;, approver_id = p_actor, approved_at = now() where id = p_transfer_id;
+  else
+    update public.room_transfers set status = &#x27;rejected&#x27;, approver_id = p_actor, approved_at = now() where id = p_transfer_id;
+  end if;
+
+  delete from public.room_assets where qty = 0 and reserved_qty = 0;
+
+  perform public.fn_write_log(p_actor, case when p_approve then &#x27;approve&#x27; else &#x27;reject&#x27; end,
+    &#x27;room&#x27;, &#x27;room_transfer&#x27;, p_transfer_id::text, jsonb_build_object(&#x27;note&#x27;, p_note));
+  return jsonb_build_object(&#x27;ok&#x27;, true, &#x27;status&#x27;, case when p_approve then &#x27;approved&#x27; else &#x27;rejected&#x27; end);
+end;
+$$;
+
+-- -----------------------------------------------------------------------------
+-- 7. 课表：冻结、冲突检测、导入、特批、调窜课
+-- -----------------------------------------------------------------------------
+
+create or replace function public.fn_is_frozen(p_semester uuid, p_class uuid, p_teacher uuid)
+returns boolean
+language sql stable security definer
+set search_path = public, pg_temp
+as $$
+  select exists (
+    select 1 from public.schedule_freezes f
+    where f.is_active
+      and f.semester_id = p_semester
+      and (f.class_id = p_class or f.teacher_id = p_teacher)
+      and now() between f.starts_at and f.ends_at
+  );
+$$;
+
+create or replace function public.fn_schedule_conflicts(
+  p_semester uuid,
+  p_class uuid,
+  p_teacher uuid,
+  p_room text,
+  p_weekday smallint,
+  p_start time,
+  p_end time,
+  p_weeks_start int,
+  p_weeks_end int,
+  p_exclude uuid default null
+) returns table (conflict_type text, schedule_id uuid, detail jsonb)
+language sql stable
+as $$
+  select &#x27;class&#x27;::text, s.id,
+         jsonb_build_object(&#x27;course&#x27;, s.course_name, &#x27;weekday&#x27;, s.weekday,
+                            &#x27;start&#x27;, s.start_time, &#x27;end&#x27;, s.end_time,
+                            &#x27;weeks_start&#x27;, s.weeks_start, &#x27;weeks_end&#x27;, s.weeks_end)
+  from public.schedules s
+  where s.semester_id = p_semester
+    and (p_exclude is null or s.id &lt;&gt; p_exclude)
+    and s.class_id = p_class
+    and s.weekday = p_weekday
+    and s.start_time &lt; p_end and s.end_time &gt; p_start
+    and s.weeks_start &lt;= p_weeks_end and s.weeks_end &gt;= p_weeks_start
+  union all
+  select &#x27;teacher&#x27;::text, s.id,
+         jsonb_build_object(&#x27;course&#x27;, s.course_name, &#x27;class_id&#x27;, s.class_id,
+                            &#x27;weekday&#x27;, s.weekday, &#x27;start&#x27;, s.start_time, &#x27;end&#x27;, s.end_time)
+  from public.schedules s
+  where s.semester_id = p_semester
+    and (p_exclude is null or s.id &lt;&gt; p_exclude)
+    and s.teacher_id = p_teacher
+    and s.weekday = p_weekday
+    and s.start_time &lt; p_end and s.end_time &gt; p_start
+    and s.weeks_start &lt;= p_weeks_end and s.weeks_end &gt;= p_weeks_start
+  union all
+  select &#x27;room&#x27;::text, s.id,
+         jsonb_build_object(&#x27;course&#x27;, s.course_name, &#x27;class_id&#x27;, s.class_id, &#x27;teacher_id&#x27;, s.teacher_id,
+                            &#x27;weekday&#x27;, s.weekday, &#x27;start&#x27;, s.start_time, &#x27;end&#x27;, s.end_time)
+  from public.schedules s
+  where coalesce(trim(p_room), &#x27;&#x27;) &lt;&gt; &#x27;&#x27;
+    and s.semester_id = p_semester
+    and (p_exclude is null or s.id &lt;&gt; p_exclude)
+    and lower(trim(coalesce(s.room_text, &#x27;&#x27;))) = lower(trim(p_room))
+    and s.weekday = p_weekday
+    and s.start_time &lt; p_end and s.end_time &gt; p_start
+    and s.weeks_start &lt;= p_weeks_end and s.weeks_end &gt;= p_weeks_start
+$$;
+
+create or replace function public.fn_schedule_import(
+  p_actor uuid, p_semester uuid, p_file_name text, p_rows jsonb
+) returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_batch uuid; v_row jsonb; v_i int := 0; v_total int;
+  v_ok int := 0; v_conflict int := 0;
+  v_class uuid; v_teacher uuid; v_course text; v_room text;
+  v_weekday smallint; v_start time; v_end time; v_ws smallint; v_we smallint;
+  v_conflicts jsonb; v_type text; v_errors jsonb := &#x27;[]&#x27;::jsonb;
+begin
+  perform public.fn_assert_actor(p_actor, array[&#x27;admin&#x27;,&#x27;academic&#x27;]);
+  if not exists (select 1 from public.semesters where id = p_semester) then raise exception &#x27;学期不存在&#x27;; end if;
+  if jsonb_typeof(p_rows) &lt;&gt; &#x27;array&#x27; then raise exception &#x27;rows 必须是数组&#x27;; end if;
+
+  v_total := jsonb_array_length(p_rows);
+  insert into public.schedule_import_batches (file_name, semester_id, total_rows, created_by)
+  values (coalesce(p_file_name, &#x27;课表导入&#x27;), p_semester, v_total, p_actor)
+  returning id into v_batch;
+
+  for v_row in select * from jsonb_array_elements(p_rows)
+  loop
+    v_i := v_i + 1;
+    begin
+      v_class := (v_row -&gt;&gt; &#x27;class_id&#x27;)::uuid;
+      v_teacher := (v_row -&gt;&gt; &#x27;teacher_id&#x27;)::uuid;
+      v_course := trim(coalesce(v_row -&gt;&gt; &#x27;course_name&#x27;, &#x27;&#x27;));
+      v_room := nullif(trim(coalesce(v_row -&gt;&gt; &#x27;room_text&#x27;, &#x27;&#x27;)), &#x27;&#x27;);
+      v_weekday := (v_row -&gt;&gt; &#x27;weekday&#x27;)::smallint;
+      v_start := (v_row -&gt;&gt; &#x27;start_time&#x27;)::time;
+      v_end := (v_row -&gt;&gt; &#x27;end_time&#x27;)::time;
+      v_ws := coalesce((v_row -&gt;&gt; &#x27;weeks_start&#x27;)::smallint, 1);
+      v_we := coalesce((v_row -&gt;&gt; &#x27;weeks_end&#x27;)::smallint, 18);
+
+      if v_course = &#x27;&#x27; then raise exception &#x27;课程名称不能为空&#x27;; end if;
+      if v_weekday not between 1 and 7 then raise exception &#x27;星期取值需为 1-7&#x27;; end if;
+      if v_end &lt;= v_start then raise exception &#x27;下课时间需晚于上课时间&#x27;; end if;
+      if v_we &lt; v_ws then raise exception &#x27;周次范围不合法&#x27;; end if;
+      if not exists (select 1 from public.classes where id = v_class and deleted_at is null) then raise exception &#x27;班级不存在&#x27;; end if;
+      if not exists (select 1 from public.profiles where id = v_teacher and is_active) then raise exception &#x27;教师不存在&#x27;; end if;
+
+      -- 冻结优先级最高：冻结期内一律不导入，管理员也不能特批绕过
+      if public.fn_is_frozen(p_semester, v_class, v_teacher) then
+        insert into public.schedule_conflicts
+          (batch_id, semester_id, class_id, teacher_id, conflict_type, detail, status)
+        values (v_batch, p_semester, v_class, v_teacher, &#x27;freeze&#x27;,
+                jsonb_build_object(&#x27;row&#x27;, v_row, &#x27;row_no&#x27;, v_i, &#x27;reason&#x27;, &#x27;课表处于冻结期&#x27;), &#x27;blocked&#x27;);
+        v_conflict := v_conflict + 1;
+        continue;
+      end if;
+
+      select coalesce(jsonb_agg(jsonb_build_object(
+               &#x27;type&#x27;, c.conflict_type, &#x27;schedule_id&#x27;, c.schedule_id, &#x27;detail&#x27;, c.detail)), &#x27;[]&#x27;::jsonb)
+        into v_conflicts
+      from public.fn_schedule_conflicts(p_semester, v_class, v_teacher, v_room, v_weekday,
+                                        v_start, v_end, v_ws, v_we, null) c;
+
+      if jsonb_array_length(v_conflicts) &gt; 0 then
+        v_type := case when jsonb_array_length(v_conflicts) &gt; 1 then &#x27;multi&#x27; else v_conflicts -&gt; 0 -&gt;&gt; &#x27;type&#x27; end;
+        insert into public.schedule_conflicts
+          (batch_id, semester_id, class_id, teacher_id, conflict_type, detail)
+        values (v_batch, p_semester, v_class, v_teacher, v_type,
+                jsonb_build_object(&#x27;row&#x27;, v_row, &#x27;row_no&#x27;, v_i, &#x27;conflicts&#x27;, v_conflicts));
+        v_conflict := v_conflict + 1;
+      else
+        insert into public.schedules
+          (semester_id, class_id, course_name, teacher_id, room_text, weekday,
+           start_time, end_time, weeks_start, weeks_end, created_by, note)
+        values (p_semester, v_class, v_course, v_teacher, v_room, v_weekday,
+                v_start, v_end, v_ws, v_we, p_actor, nullif(v_row -&gt;&gt; &#x27;note&#x27;, &#x27;&#x27;));
+
+        insert into public.teacher_classes (teacher_id, class_id)
+        values (v_teacher, v_class) on conflict do nothing;
+
+        v_ok := v_ok + 1;
+      end if;
+    exception when others then
+      v_errors := v_errors || jsonb_build_array(jsonb_build_object(
+        &#x27;row_no&#x27;, v_i, &#x27;row&#x27;, v_row, &#x27;error&#x27;, sqlerrm));
+    end;
+  end loop;
+
+  update public.schedule_import_batches
+     set imported_rows = v_ok, conflict_rows = v_conflict
+   where id = v_batch;
+
+  perform public.fn_write_log(p_actor, &#x27;import&#x27;, &#x27;schedule&#x27;, &#x27;schedule_batch&#x27;, v_batch::text,
+    jsonb_build_object(&#x27;file&#x27;, p_file_name, &#x27;total&#x27;, v_total, &#x27;imported&#x27;, v_ok,
+                       &#x27;conflict&#x27;, v_conflict, &#x27;errors&#x27;, jsonb_array_length(v_errors)));
+
+  return jsonb_build_object(&#x27;ok&#x27;, true, &#x27;batch_id&#x27;, v_batch, &#x27;total&#x27;, v_total,
+                            &#x27;imported&#x27;, v_ok, &#x27;conflict&#x27;, v_conflict, &#x27;errors&#x27;, v_errors);
+end;
+$$;
+
+create or replace function public.fn_schedule_conflict_review(
+  p_actor uuid, p_conflict_id uuid, p_approve boolean, p_note text default null
+) returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare v_c public.schedule_conflicts; v_row jsonb;
+begin
+  perform public.fn_assert_actor(p_actor, array[&#x27;admin&#x27;]);
+  select * into v_c from public.schedule_conflicts where id = p_conflict_id for update;
+  if not found then raise exception &#x27;冲突记录不存在&#x27;; end if;
+  if v_c.status = &#x27;blocked&#x27; then raise exception &#x27;冻结期冲突不可放行，也不可驳回&#x27;; end if;
+  if v_c.status &lt;&gt; &#x27;pending&#x27; then raise exception &#x27;当前冲突状态 % 不可处理&#x27;, v_c.status; end if;
+
+  if p_approve then
+    if public.fn_is_frozen(v_c.semester_id, v_c.class_id, v_c.teacher_id) then
+      raise exception &#x27;课表仍处于冻结期，禁止特批放行&#x27;;
+    end if;
+    v_row := v_c.detail -&gt; &#x27;row&#x27;;
+    if v_row is null then raise exception &#x27;冲突详情缺少原始行&#x27;; end if;
+
+    insert into public.schedules
+      (semester_id, class_id, course_name, teacher_id, room_text, weekday,
+       start_time, end_time, weeks_start, weeks_end, override_approved, created_by, note)
+    values (
+      v_c.semester_id, v_c.class_id, v_row -&gt;&gt; &#x27;course_name&#x27;, v_c.teacher_id,
+      nullif(v_row -&gt;&gt; &#x27;room_text&#x27;, &#x27;&#x27;), (v_row -&gt;&gt; &#x27;weekday&#x27;)::smallint,
+      (v_row -&gt;&gt; &#x27;start_time&#x27;)::time, (v_row -&gt;&gt; &#x27;end_time&#x27;)::time,
+      coalesce((v_row -&gt;&gt; &#x27;weeks_start&#x27;)::smallint, 1),
+      coalesce((v_row -&gt;&gt; &#x27;weeks_end&#x27;)::smallint, 18),
+      true, p_actor, &#x27;冲突特批：&#x27; || coalesce(p_note, &#x27;&#x27;));
+
+    insert into public.teacher_classes (teacher_id, class_id)
+    values (v_c.teacher_id, v_c.class_id) on conflict do nothing;
+
+    update public.schedule_conflicts
+       set status = &#x27;approved&#x27;, resolved_by = p_actor, resolved_at = now(), note = p_note
+     where id = p_conflict_id;
+  else
+    update public.schedule_conflicts
+       set status = &#x27;rejected&#x27;, resolved_by = p_actor, resolved_at = now(), note = p_note
+     where id = p_conflict_id;
+  end if;
+
+  perform public.fn_write_log(p_actor, case when p_approve then &#x27;approve&#x27; else &#x27;reject&#x27; end,
+    &#x27;schedule&#x27;, &#x27;schedule_conflict&#x27;, p_conflict_id::text, jsonb_build_object(&#x27;note&#x27;, p_note));
+  return jsonb_build_object(&#x27;ok&#x27;, true);
+end;
+$$;
+
+-- 冻结期内禁止写入课表（导入与特批都受此守卫）
+create or replace function public.fn_schedule_freeze_guard()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  if public.fn_is_frozen(new.semester_id, new.class_id, new.teacher_id) then
+    raise exception &#x27;课表冻结中（班级 % / 教师 %），禁止新增或调整课表&#x27;, new.class_id, new.teacher_id
+      using errcode = &#x27;55000&#x27;;
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_schedule_freeze_guard on public.schedules;
+create trigger trg_schedule_freeze_guard
+before insert or update on public.schedules
+for each row execute function public.fn_schedule_freeze_guard();
+
+-- 调窜课提交：自动冻结 班级 + 教师
+create or replace function public.fn_schedule_change_after_insert()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  insert into public.schedule_freezes (semester_id, class_id, teacher_id, change_id, reason)
+  values (new.semester_id, new.class_id, new.teacher_id, new.id, &#x27;调窜课审批冻结&#x27;);
+  perform public.fn_write_log(coalesce(auth.uid(), new.teacher_id), &#x27;submit&#x27;, &#x27;schedule_change&#x27;, &#x27;schedule_change&#x27;, new.id::text,
+    jsonb_build_object(&#x27;class_id&#x27;, new.class_id, &#x27;course&#x27;, new.course_name, &#x27;target_date&#x27;, new.target_date));
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_schedule_change_insert on public.schedule_changes;
+create trigger trg_schedule_change_insert
+after insert on public.schedule_changes
+for each row execute function public.fn_schedule_change_after_insert();
+
+create or replace function public.fn_schedule_change_review(
+  p_actor uuid, p_change_id uuid, p_approve boolean, p_note text default null
+) returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare v_c public.schedule_changes; v_role public.app_role;
+begin
+  v_role := public.fn_assert_actor(p_actor, array[&#x27;admin&#x27;,&#x27;academic&#x27;]);
+  select * into v_c from public.schedule_changes where id = p_change_id for update;
+  if not found then raise exception &#x27;调窜课申请不存在&#x27;; end if;
+
+  if v_c.status = &#x27;pending_academic&#x27; then
+    if not p_approve then
+      update public.schedule_changes
+         set status = &#x27;rejected&#x27;, academic_approver = p_actor, academic_at = now(), decision_note = p_note
+       where id = p_change_id;
+      update public.schedule_freezes set is_active = false where change_id = p_change_id;
+    else
+      update public.schedule_changes
+         set status = &#x27;pending_admin&#x27;, academic_approver = p_actor, academic_at = now(), decision_note = p_note
+       where id = p_change_id;
+    end if;
+    perform public.fn_notify(v_c.teacher_id,
+      case when p_approve then &#x27;调窜课已通过教务审核&#x27; else &#x27;调窜课被教务驳回&#x27; end,
+      coalesce(p_note, &#x27;&#x27;), &#x27;schedule_change&#x27;, &#x27;schedule_changes&#x27;, p_change_id::text);
+  elsif v_c.status = &#x27;pending_admin&#x27; then
+    if v_role &lt;&gt; &#x27;admin&#x27; then raise exception &#x27;终审仅管理员可操作&#x27;; end if;
+    if not p_approve then
+      update public.schedule_changes
+         set status = &#x27;rejected&#x27;, admin_approver = p_actor, admin_at = now(), decision_note = p_note
+       where id = p_change_id;
+      update public.schedule_freezes set is_active = false where change_id = p_change_id;
+    else
+      insert into public.schedule_overrides
+        (change_id, semester_id, class_id, course_name, teacher_id,
+         original_date, new_date, new_start, new_end, room_text)
+      values (v_c.id, v_c.semester_id, v_c.class_id, v_c.course_name, v_c.teacher_id,
+              v_c.original_date, v_c.target_date, v_c.target_start, v_c.target_end, v_c.target_room);
+
+      update public.schedule_changes
+         set status = &#x27;approved&#x27;, admin_approver = p_actor, admin_at = now(), decision_note = p_note
+       where id = p_change_id;
+      update public.schedule_freezes set is_active = false where change_id = p_change_id;
+    end if;
+    perform public.fn_notify(v_c.teacher_id,
+      case when p_approve then &#x27;调窜课已终审通过&#x27; else &#x27;调窜课被管理员驳回&#x27; end,
+      coalesce(p_note, &#x27;&#x27;), &#x27;schedule_change&#x27;, &#x27;schedule_changes&#x27;, p_change_id::text);
+  else
+    raise exception &#x27;当前状态 % 不可审批&#x27;, v_c.status;
+  end if;
+
+  perform public.fn_write_log(p_actor, case when p_approve then &#x27;approve&#x27; else &#x27;reject&#x27; end,
+    &#x27;schedule_change&#x27;, &#x27;schedule_change&#x27;, p_change_id::text,
+    jsonb_build_object(&#x27;stage&#x27;, v_c.status, &#x27;note&#x27;, p_note));
+  return jsonb_build_object(&#x27;ok&#x27;, true, &#x27;status&#x27;,
+    (select status from public.schedule_changes where id = p_change_id));
+end;
+$$;
+
+-- -----------------------------------------------------------------------------
+-- 8. 出勤、请假、上传授权
+-- -----------------------------------------------------------------------------
+
+create or replace function public.fn_attendance_upsert(
+  p_actor uuid, p_class uuid, p_semester uuid, p_course text, p_date date, p_records jsonb,
+  p_service boolean default false
+) returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_role public.app_role; v_item record; v_source text := &#x27;teacher&#x27;; v_count int := 0; v_status text;
+begin
+  if auth.uid() is null then
+    if not p_service then
+      raise exception &#x27;未登录&#x27; using errcode = &#x27;42501&#x27;;
+    end if;
+  elsif auth.uid() &lt;&gt; p_actor then
+    raise exception &#x27;actor_uid 与登录用户不一致&#x27; using errcode = &#x27;42501&#x27;;
+  end if;
+  v_role := public.fn_assert_actor(p_actor, array[&#x27;admin&#x27;,&#x27;academic&#x27;,&#x27;teacher&#x27;,&#x27;student&#x27;]);
+
+  if coalesce(trim(p_course), &#x27;&#x27;) = &#x27;&#x27; then raise exception &#x27;课程名称不能为空&#x27;; end if;
+  if jsonb_array_length(p_records) = 0 then raise exception &#x27;出勤记录不能为空&#x27;; end if;
+  if not exists (select 1 from public.classes where id = p_class and deleted_at is null) then raise exception &#x27;班级不存在&#x27;; end if;
+
+  if v_role = &#x27;teacher&#x27; then
+    if p_class not in (select public.my_class_ids()) then raise exception &#x27;无权上传该班级出勤&#x27;; end if;
+    v_source := &#x27;teacher&#x27;;
+  elsif v_role = &#x27;student&#x27; then
+    if not exists (select 1 from public.upload_grants
+                   where student_id = p_actor and class_id = p_class and is_active) then
+      raise exception &#x27;未被授予该班级出勤上传权限&#x27; using errcode = &#x27;42501&#x27;;
+    end if;
+    v_source := &#x27;granted_student&#x27;;
+  end if;
+
+  for v_item in select * from jsonb_array_elements(p_records)
+  loop
+    v_status := v_item -&gt;&gt; &#x27;status&#x27;;
+    if v_status not in (&#x27;present&#x27;,&#x27;late&#x27;,&#x27;early_leave&#x27;,&#x27;absent&#x27;,&#x27;excused&#x27;) then
+      raise exception &#x27;非法出勤状态 %&#x27;, v_status;
+    end if;
+    if not exists (select 1 from public.profiles
+                   where id = (v_item -&gt;&gt; &#x27;student_id&#x27;)::uuid and class_id = p_class and is_active) then
+      raise exception &#x27;学生 % 不属于班级 %&#x27;, v_item -&gt;&gt; &#x27;student_id&#x27;, p_class;
+    end if;
+  end loop;
+
+  for v_item in select * from jsonb_array_elements(p_records)
+  loop
+    insert into public.attendance_records
+      (semester_id, class_id, course_name, attend_date, student_id, status, source, recorded_by, note)
+    values (p_semester, p_class, trim(p_course), p_date, (v_item -&gt;&gt; &#x27;student_id&#x27;)::uuid,
+            v_item -&gt;&gt; &#x27;status&#x27;, v_source, p_actor, nullif(v_item -&gt;&gt; &#x27;note&#x27;, &#x27;&#x27;))
+    on conflict (class_id, course_name, attend_date, student_id) do update
+      set status = excluded.status, source = excluded.source,
+          recorded_by = excluded.recorded_by, note = excluded.note, updated_at = now();
+    v_count := v_count + 1;
+  end loop;
+
+  perform public.fn_write_log(p_actor, &#x27;upload&#x27;, &#x27;attendance&#x27;, &#x27;attendance_record&#x27;, p_class::text,
+    jsonb_build_object(&#x27;course&#x27;, p_course, &#x27;date&#x27;, p_date, &#x27;count&#x27;, v_count, &#x27;source&#x27;, v_source));
+  return jsonb_build_object(&#x27;ok&#x27;, true, &#x27;count&#x27;, v_count);
+end;
+$$;
+
+create or replace function public.fn_leave_decide(
+  p_actor uuid, p_leave_id uuid, p_approve boolean, p_note text default null
+) returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare v_l public.leave_requests; v_role public.app_role; v_head uuid;
+begin
+  v_role := public.fn_assert_actor(p_actor, array[&#x27;admin&#x27;,&#x27;academic&#x27;,&#x27;teacher&#x27;]);
+  select * into v_l from public.leave_requests where id = p_leave_id for update;
+  if not found then raise exception &#x27;请假单不存在&#x27;; end if;
+  if v_l.status &lt;&gt; &#x27;pending&#x27; then raise exception &#x27;当前状态不可审批&#x27;; end if;
+
+  select head_teacher_id into v_head from public.classes where id = v_l.class_id;
+  if v_role = &#x27;teacher&#x27; and p_actor is distinct from v_head then
+    raise exception &#x27;仅班主任或教务可审批该请假&#x27;;
+  end if;
+
+  if p_approve then
+    update public.leave_requests
+       set status = &#x27;approved&#x27;, approver_id = p_actor, decided_at = now(), decision_note = p_note
+     where id = p_leave_id;
+
+    -- 联动出勤：请假区间内该生记录统一记为&quot;准假&quot;
+    update public.attendance_records
+       set status = &#x27;excused&#x27;, recorded_by = p_actor, updated_at = now()
+     where student_id = v_l.student_id
+       and class_id = v_l.class_id
+       and attend_date between v_l.start_date and v_l.end_date;
+  else
+    update public.leave_requests
+       set status = &#x27;rejected&#x27;, approver_id = p_actor, decided_at = now(), decision_note = p_note
+     where id = p_leave_id;
+  end if;
+
+  perform public.fn_write_log(p_actor, case when p_approve then &#x27;approve&#x27; else &#x27;reject&#x27; end,
+    &#x27;leave&#x27;, &#x27;leave_request&#x27;, p_leave_id::text, jsonb_build_object(&#x27;note&#x27;, p_note));
+  perform public.fn_notify(v_l.student_id,
+    case when p_approve then &#x27;请假申请已通过&#x27; else &#x27;请假申请被驳回&#x27; end,
+    coalesce(p_note, &#x27;&#x27;), &#x27;leave_decision&#x27;, &#x27;leave_requests&#x27;, p_leave_id::text);
+  return jsonb_build_object(&#x27;ok&#x27;, true);
+end;
+$$;
+
+create or replace function public.fn_upload_grant(
+  p_actor uuid, p_student uuid, p_class uuid, p_grant boolean
+) returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  perform public.fn_assert_actor(p_actor, array[&#x27;admin&#x27;]);
+  if not exists (select 1 from public.profiles where id = p_student and role = &#x27;student&#x27; and class_id = p_class) then
+    raise exception &#x27;该学生不属于目标班级&#x27;;
+  end if;
+
+  if p_grant then
+    insert into public.upload_grants (student_id, class_id, granted_by, is_active, granted_at, revoked_at, revoked_by)
+    values (p_student, p_class, p_actor, true, now(), null, null)
+    on conflict (student_id, class_id) do update
+      set is_active = true, granted_by = p_actor, granted_at = now(), revoked_at = null, revoked_by = null;
+  else
+    update public.upload_grants
+       set is_active = false, revoked_by = p_actor, revoked_at = now()
+     where student_id = p_student and class_id = p_class;
+  end if;
+
+  perform public.fn_write_log(p_actor, case when p_grant then &#x27;grant&#x27; else &#x27;revoke&#x27; end,
+    &#x27;attendance&#x27;, &#x27;upload_grant&#x27;, p_student::text, jsonb_build_object(&#x27;class_id&#x27;, p_class));
+  return jsonb_build_object(&#x27;ok&#x27;, true);
+end;
+$$;
+
+-- -----------------------------------------------------------------------------
+-- 9. 定时扫描：任务、借出逾期、报修 SLA
+-- -----------------------------------------------------------------------------
+
+create or replace function public.fn_scan_task_reminders()
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare v_hours int; v_due int; v_over int;
+begin
+  select task_reminder_hours into v_hours from public.site_config where id = 1;
+  v_hours := coalesce(v_hours, 24);
+
+  insert into public.notifications (user_id, title, body, category, ref_table, ref_id)
+  select t.assignee_id, &#x27;任务即将截止：&#x27; || t.title,
+         &#x27;截止时间 &#x27; || to_char(t.due_at at time zone &#x27;Asia/Shanghai&#x27;, &#x27;YYYY-MM-DD HH24:MI&#x27;),
+         &#x27;task_due&#x27;, &#x27;teaching_tasks&#x27;, t.id::text
+  from public.teaching_tasks t
+  where t.status &lt;&gt; &#x27;completed&#x27; and t.status &lt;&gt; &#x27;cancelled&#x27;
+    and t.due_at between now() and now() + make_interval(hours =&gt; v_hours)
+  on conflict (user_id, category, ref_id) do nothing;
+
+  insert into public.notifications (user_id, title, body, category, ref_table, ref_id)
+  select t.assignee_id, &#x27;任务已逾期：&#x27; || t.title,
+         &#x27;截止时间 &#x27; || to_char(t.due_at at time zone &#x27;Asia/Shanghai&#x27;, &#x27;YYYY-MM-DD HH24:MI&#x27;),
+         &#x27;task_overdue&#x27;, &#x27;teaching_tasks&#x27;, t.id::text
+  from public.teaching_tasks t
+  where t.status &lt;&gt; &#x27;completed&#x27; and t.status &lt;&gt; &#x27;cancelled&#x27; and t.due_at &lt; now()
+  on conflict (user_id, category, ref_id) do nothing;
+
+  select count(*) into v_due from public.notifications where category = &#x27;task_due&#x27;
+    and created_at &gt; now() - interval &#x27;10 minutes&#x27;;
+  select count(*) into v_over from public.notifications where category = &#x27;task_overdue&#x27;
+    and created_at &gt; now() - interval &#x27;10 minutes&#x27;;
+  return jsonb_build_object(&#x27;due&#x27;, v_due, &#x27;overdue&#x27;, v_over);
+end;
+$$;
+
+create or replace function public.fn_scan_loan_overdue()
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare v_count int := 0; v record;
+begin
+  for v in select * from public.asset_loans where status = &#x27;approved&#x27; and due_at &lt; now()
+  loop
+    update public.asset_loans set status = &#x27;overdue&#x27; where id = v.id;
+    perform public.fn_notify(v.applicant_id, &#x27;借出已逾期&#x27;, &#x27;借出单 &#x27; || v.loan_no || &#x27; 已超过预计归还时间&#x27;,
+      &#x27;loan_overdue&#x27;, &#x27;asset_loans&#x27;, v.id::text);
+    v_count := v_count + 1;
+  end loop;
+  return jsonb_build_object(&#x27;overdue&#x27;, v_count);
+end;
+$$;
+
+create or replace function public.fn_scan_repair_sla()
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare v_count int := 0; v record;
+begin
+  for v in select * from public.asset_repairs
+           where status not in (&#x27;closed&#x27;, &#x27;rejected&#x27;) and sla_due_at &lt; now()
+  loop
+    if v.assignee_id is not null then
+      perform public.fn_notify(v.assignee_id, &#x27;报修 SLA 超时：&#x27; || v.item_name,
+        &#x27;工单 &#x27; || v.repair_no || &#x27; 已超时，请立即处理&#x27;, &#x27;repair_sla&#x27;, &#x27;asset_repairs&#x27;, v.id::text);
+    end if;
+    -- 升级对象：管理员（按用户维度去重）
+    insert into public.notifications (user_id, title, body, category, ref_table, ref_id)
+    select p.id, &#x27;报修 SLA 超时升级：&#x27; || v.item_name,
+           &#x27;工单 &#x27; || v.repair_no || &#x27; 已超时&#x27;, &#x27;repair_sla&#x27;, &#x27;asset_repairs&#x27;, v.id::text
+    from public.profiles p
+    where p.role = &#x27;admin&#x27; and p.is_active
+    on conflict (user_id, category, ref_id) do nothing;
+    v_count := v_count + 1;
+  end loop;
+  return jsonb_build_object(&#x27;sla_breached&#x27;, v_count);
+end;
+$$;
+
+-- -----------------------------------------------------------------------------
+-- 10. 直接写入的轻量审计与删除保护
+-- -----------------------------------------------------------------------------
+
+create or replace function public.fn_class_delete_guard()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  if exists (select 1 from public.schedules where class_id = old.id)
+     or exists (select 1 from public.attendance_records where class_id = old.id)
+     or exists (select 1 from public.upload_grants where class_id = old.id)
+     or exists (select 1 from public.teaching_tasks where class_id = old.id) then
+    raise exception &#x27;班级存在课表/出勤/上传权限/任务关联，禁止物理删除，请改用软删除&#x27;;
+  end if;
+  return old;
+end;
+$$;
+
+drop trigger if exists trg_class_delete_guard on public.classes;
+create trigger trg_class_delete_guard
+before delete on public.classes
+for each row execute function public.fn_class_delete_guard();
+
+create or replace function public.fn_repair_after_insert()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  perform public.fn_write_log(new.reporter_id, &#x27;submit&#x27;, &#x27;repair&#x27;, &#x27;asset_repair&#x27;, new.id::text,
+    jsonb_build_object(&#x27;repair_no&#x27;, new.repair_no, &#x27;urgency&#x27;, new.urgency, &#x27;room_id&#x27;, new.room_id));
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_repair_after_insert on public.asset_repairs;
+create trigger trg_repair_after_insert
+after insert on public.asset_repairs
+for each row execute function public.fn_repair_after_insert();
+
+create or replace function public.fn_leave_after_insert()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  perform public.fn_write_log(new.student_id, &#x27;submit&#x27;, &#x27;leave&#x27;, &#x27;leave_request&#x27;, new.id::text,
+    jsonb_build_object(&#x27;start&#x27;, new.start_date, &#x27;end&#x27;, new.end_date));
+  perform public.fn_notify(
+    (select head_teacher_id from public.classes where id = new.class_id),
+    &#x27;新的请假申请&#x27;, &#x27;学生请假待审批&#x27;, &#x27;leave_submitted&#x27;, &#x27;leave_requests&#x27;, new.id::text);
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_leave_after_insert on public.leave_requests;
+create trigger trg_leave_after_insert
+after insert on public.leave_requests
+for each row execute function public.fn_leave_after_insert();
+
+-- -----------------------------------------------------------------------------
+-- 11. 日志归档（保留 6 个月，归档表保留全量）
+-- -----------------------------------------------------------------------------
+
+create or replace function public.fn_archive_logs(p_months int default 6)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare v_cutoff timestamptz; v_op int; v_ex int;
+begin
+  v_cutoff := now() - make_interval(months =&gt; greatest(p_months, 1));
+
+  with moved as (
+    delete from public.operation_log where created_at &lt; v_cutoff returning *
+  )
+  insert into public.operation_log_archive
+  select id, actor_id, actor_name, action, module, entity, entity_id, detail, ip, created_at, now()
+  from moved;
+  get diagnostics v_op = row_count;
+
+  with moved as (
+    delete from public.export_log where created_at &lt; v_cutoff returning *
+  )
+  insert into public.export_log_archive
+  select id, actor_id, actor_name, module, filters, row_count, file_name, file_path, created_at, now()
+  from moved;
+  get diagnostics v_ex = row_count;
+
+  return jsonb_build_object(&#x27;cutoff&#x27;, v_cutoff, &#x27;operation_log&#x27;, v_op, &#x27;export_log&#x27;, v_ex);
+end;
+$$;
+
+-- -----------------------------------------------------------------------------
+-- 11. 权限收敛：函数默认对 PUBLIC 开放，必须显式收回
+-- -----------------------------------------------------------------------------
+
+revoke all on function public.fn_write_log(uuid, text, text, text, text, jsonb) from public;
+revoke all on function public.fn_notify(uuid, text, text, text, text, text) from public;
+revoke all on function public.fn_assert_actor(uuid, text[]) from public;
+revoke all on function public.fn_loan_decide(uuid, uuid, boolean, text) from public;
+revoke all on function public.fn_repair_transition(uuid, uuid, text, jsonb) from public;
+revoke all on function public.fn_repair_link(uuid, uuid, uuid) from public;
+revoke all on function public.fn_room_merge(uuid, uuid, uuid) from public;
+revoke all on function public.fn_room_delete(uuid, uuid) from public;
+revoke all on function public.fn_room_transfer_submit(uuid, uuid, uuid, text, jsonb) from public;
+revoke all on function public.fn_room_transfer_decide(uuid, uuid, boolean, text) from public;
+revoke all on function public.fn_schedule_import(uuid, uuid, text, jsonb) from public;
+revoke all on function public.fn_schedule_conflict_review(uuid, uuid, boolean, text) from public;
+revoke all on function public.fn_schedule_change_review(uuid, uuid, boolean, text) from public;
+revoke all on function public.fn_leave_decide(uuid, uuid, boolean, text) from public;
+revoke all on function public.fn_upload_grant(uuid, uuid, uuid, boolean) from public;
+revoke all on function public.fn_scan_task_reminders() from public;
+revoke all on function public.fn_scan_loan_overdue() from public;
+revoke all on function public.fn_scan_repair_sla() from public;
+revoke all on function public.fn_archive_logs(int) from public;
+
+grant execute on function public.fn_write_log(uuid, text, text, text, text, jsonb) to service_role;
+grant execute on function public.fn_notify(uuid, text, text, text, text, text) to service_role;
+grant execute on function public.fn_loan_decide(uuid, uuid, boolean, text) to service_role;
+grant execute on function public.fn_repair_transition(uuid, uuid, text, jsonb) to service_role;
+grant execute on function public.fn_repair_link(uuid, uuid, uuid) to service_role;
+grant execute on function public.fn_room_merge(uuid, uuid, uuid) to service_role;
+grant execute on function public.fn_room_delete(uuid, uuid) to service_role;
+grant execute on function public.fn_room_transfer_submit(uuid, uuid, uuid, text, jsonb) to service_role;
+grant execute on function public.fn_room_transfer_decide(uuid, uuid, boolean, text) to service_role;
+grant execute on function public.fn_schedule_import(uuid, uuid, text, jsonb) to service_role;
+grant execute on function public.fn_schedule_conflict_review(uuid, uuid, boolean, text) to service_role;
+grant execute on function public.fn_schedule_change_review(uuid, uuid, boolean, text) to service_role;
+grant execute on function public.fn_leave_decide(uuid, uuid, boolean, text) to service_role;
+grant execute on function public.fn_upload_grant(uuid, uuid, uuid, boolean) to service_role;
+grant execute on function public.fn_scan_task_reminders() to service_role;
+grant execute on function public.fn_scan_loan_overdue() to service_role;
+grant execute on function public.fn_scan_repair_sla() to service_role;
+grant execute on function public.fn_archive_logs(int) to service_role;
+
+-- 自助操作：允许登录用户调用，函数内部校验 auth.uid() = p_actor
+grant execute on function public.fn_loan_submit(uuid, uuid, timestamptz, timestamptz, text, jsonb) to authenticated;
+grant execute on function public.fn_loan_return(uuid, uuid) to authenticated;
+grant execute on function public.fn_attendance_upsert(uuid, uuid, uuid, text, date, jsonb, boolean) to authenticated;
+
+-- RLS 辅助函数
+grant execute on function public.current_role() to authenticated, anon;
+grant execute on function public.is_active_user() to authenticated, anon;
+grant execute on function public.is_admin() to authenticated, anon;
+grant execute on function public.is_academic() to authenticated, anon;
+grant execute on function public.my_class_ids() to authenticated;
+grant execute on function public.can_view_class(uuid) to authenticated;
+grant execute on function public.fn_is_frozen(uuid, uuid, uuid) to authenticated, service_role;
+
+commit;
+</textarea>
+</section><section class="panel" data-i="2">
+  <div class="panel-head"><div><h2>003 全表 RLS 策略</h2><p>所有业务表的行级安全策略。</p></div>
+  <div class="actions"><button class="copy" data-i="2">复制本段 SQL</button><span class="state" data-state="2"></span></div></div>
+  <textarea spellcheck="false" readonly data-sql="2">-- =============================================================================
+-- 健康科技学院综合管理系统 · 003 RLS 策略
+-- 原则：
+--   1) 所有业务表 ENABLE ROW LEVEL SECURITY；
+--   2) 读：按 role + 数据范围（全校 / 班级 / 本人）；
+--   3) 写：低风险自助操作给 authenticated，管理类敏感写默认不给策略，
+--      只能由 service_role（Edge Function）执行；
+--   4) 前端只持有 anon key，任何越权读写都会被数据库拒绝。
+-- =============================================================================
+
+begin;
+
+-- -----------------------------------------------------------------------------
+-- 账号与组织
+-- -----------------------------------------------------------------------------
+
+alter table public.profiles enable row level security;
+
+drop policy if exists profiles_select on public.profiles;
+create policy profiles_select on public.profiles
+for select to authenticated
+using (
+  public.is_active_user()
+  and (
+    id = auth.uid()
+    or public.is_admin()
+    or public.is_academic()
+    or (
+      public.current_role() = &#x27;teacher&#x27;
+      and role = &#x27;student&#x27;
+      and class_id in (select public.my_class_ids())
+    )
+  )
+);
+
+drop policy if exists profiles_update_self on public.profiles;
+create policy profiles_update_self on public.profiles
+for update to authenticated
+using (id = auth.uid() and public.is_active_user())
+with check (id = auth.uid());
+-- 提权、改范围、停用等字段由 trg_guard_profile 拦截
+
+alter table public.classes enable row level security;
+
+drop policy if exists classes_select on public.classes;
+create policy classes_select on public.classes
+for select to authenticated
+using (public.is_active_user() and (public.can_view_class(id) or public.is_academic()));
+
+drop policy if exists classes_write on public.classes;
+create policy classes_write on public.classes
+for insert to authenticated
+with check (public.is_academic());
+
+drop policy if exists classes_update on public.classes;
+create policy classes_update on public.classes
+for update to authenticated
+using (public.is_academic())
+with check (public.is_academic());
+
+drop policy if exists classes_delete on public.classes;
+create policy classes_delete on public.classes
+for delete to authenticated
+using (public.is_academic());
+
+alter table public.teacher_classes enable row level security;
+
+drop policy if exists teacher_classes_select on public.teacher_classes;
+create policy teacher_classes_select on public.teacher_classes
+for select to authenticated
+using (
+  public.is_active_user()
+  and (public.is_academic() or teacher_id = auth.uid() or class_id in (select public.my_class_ids()))
+);
+
+drop policy if exists teacher_classes_write on public.teacher_classes;
+create policy teacher_classes_write on public.teacher_classes
+for all to authenticated
+using (public.is_academic())
+with check (public.is_academic());
+
+alter table public.semesters enable row level security;
+
+drop policy if exists semesters_select on public.semesters;
+create policy semesters_select on public.semesters
+for select to authenticated
+using (public.is_active_user());
+
+drop policy if exists semesters_write on public.semesters;
+create policy semesters_write on public.semesters
+for all to authenticated
+using (public.is_academic())
+with check (public.is_academic());
+
+-- -----------------------------------------------------------------------------
+-- 站点配置、日志、通知
+-- -----------------------------------------------------------------------------
+
+alter table public.site_config enable row level security;
+
+drop policy if exists site_config_read on public.site_config;
+create policy site_config_read on public.site_config
+for select to anon, authenticated
+using (true);
+-- 无 UPDATE 策略：标题/Logo 只能由 Edge Function 以 service_role 修改
+
+alter table public.operation_log enable row level security;
+alter table public.operation_log_archive enable row level security;
+
+drop policy if exists operation_log_select on public.operation_log;
+create policy operation_log_select on public.operation_log
+for select to authenticated
+using (
+  public.is_active_user()
+  and (public.is_admin() or actor_id = auth.uid())
+);
+
+drop policy if exists operation_log_archive_select on public.operation_log_archive;
+create policy operation_log_archive_select on public.operation_log_archive
+for select to authenticated
+using (public.is_active_user() and public.is_admin());
+
+alter table public.export_log enable row level security;
+alter table public.export_log_archive enable row level security;
+
+drop policy if exists export_log_select on public.export_log;
+create policy export_log_select on public.export_log
+for select to authenticated
+using (
+  public.is_active_user()
+  and (public.is_admin() or actor_id = auth.uid())
+);
+
+drop policy if exists export_log_archive_select on public.export_log_archive;
+create policy export_log_archive_select on public.export_log_archive
+for select to authenticated
+using (public.is_active_user() and public.is_admin());
+
+alter table public.export_jobs enable row level security;
+
+drop policy if exists export_jobs_select on public.export_jobs;
+create policy export_jobs_select on public.export_jobs
+for select to authenticated
+using (
+  public.is_active_user()
+  and (public.is_admin() or actor_id = auth.uid())
+);
+-- 任务由 Edge Function（service_role）创建与更新
+
+alter table public.notifications enable row level security;
+
+drop policy if exists notifications_select on public.notifications;
+create policy notifications_select on public.notifications
+for select to authenticated
+using (user_id = auth.uid() and public.is_active_user());
+
+drop policy if exists notifications_update on public.notifications;
+create policy notifications_update on public.notifications
+for update to authenticated
+using (user_id = auth.uid() and public.is_active_user())
+with check (user_id = auth.uid());
+
+drop policy if exists notifications_delete on public.notifications;
+create policy notifications_delete on public.notifications
+for delete to authenticated
+using (user_id = auth.uid());
+
+alter table public.name_change_history enable row level security;
+
+drop policy if exists name_change_select on public.name_change_history;
+create policy name_change_select on public.name_change_history
+for select to authenticated
+using (public.is_active_user() and public.is_admin());
+
+-- -----------------------------------------------------------------------------
+-- 房间与资产
+-- -----------------------------------------------------------------------------
+
+alter table public.rooms enable row level security;
+
+drop policy if exists rooms_select on public.rooms;
+create policy rooms_select on public.rooms
+for select to authenticated
+using (public.is_active_user());
+
+drop policy if exists rooms_insert on public.rooms;
+create policy rooms_insert on public.rooms
+for insert to authenticated
+with check (public.is_admin());
+
+drop policy if exists rooms_update on public.rooms;
+create policy rooms_update on public.rooms
+for update to authenticated
+using (public.is_admin())
+with check (public.is_admin());
+-- 删除/合并只能走 fn_room_delete / fn_room_merge
+
+alter table public.assets enable row level security;
+
+drop policy if exists assets_select on public.assets;
+create policy assets_select on public.assets
+for select to authenticated
+using (
+  public.is_active_user()
+  and (public.is_admin() or public.is_academic() or public.current_role() = &#x27;teacher&#x27;)
+);
+
+drop policy if exists assets_insert on public.assets;
+create policy assets_insert on public.assets
+for insert to authenticated
+with check (public.is_admin());
+
+drop policy if exists assets_update on public.assets;
+create policy assets_update on public.assets
+for update to authenticated
+using (public.is_admin())
+with check (public.is_admin());
+
+alter table public.room_assets enable row level security;
+
+drop policy if exists room_assets_select on public.room_assets;
+create policy room_assets_select on public.room_assets
+for select to authenticated
+using (
+  public.is_active_user()
+  and (public.is_admin() or public.is_academic() or public.current_role() = &#x27;teacher&#x27;)
+);
+
+drop policy if exists room_assets_insert on public.room_assets;
+create policy room_assets_insert on public.room_assets
+for insert to authenticated
+with check (public.is_admin());
+
+drop policy if exists room_assets_update on public.room_assets;
+create policy room_assets_update on public.room_assets
+for update to authenticated
+using (public.is_admin())
+with check (public.is_admin());
+
+drop policy if exists room_assets_delete on public.room_assets;
+create policy room_assets_delete on public.room_assets
+for delete to authenticated
+using (public.is_admin());
+
+-- -----------------------------------------------------------------------------
+-- 借出
+-- -----------------------------------------------------------------------------
+
+alter table public.asset_loans enable row level security;
+
+drop policy if exists loans_select on public.asset_loans;
+create policy loans_select on public.asset_loans
+for select to authenticated
+using (
+  public.is_active_user()
+  and (public.is_admin() or applicant_id = auth.uid())
+);
+-- 无 INSERT/UPDATE：提交走 fn_loan_submit，审批走 Edge → fn_loan_decide
+
+alter table public.asset_loan_items enable row level security;
+
+drop policy if exists loan_items_select on public.asset_loan_items;
+create policy loan_items_select on public.asset_loan_items
+for select to authenticated
+using (
+  public.is_active_user()
+  and exists (
+    select 1 from public.asset_loans l
+    where l.id = loan_id and (public.is_admin() or l.applicant_id = auth.uid())
+  )
+);
+
+-- -----------------------------------------------------------------------------
+-- 报修
+-- -----------------------------------------------------------------------------
+
+alter table public.asset_repairs enable row level security;
+
+drop policy if exists repairs_select on public.asset_repairs;
+create policy repairs_select on public.asset_repairs
+for select to authenticated
+using (
+  public.is_active_user()
+  and (public.is_admin() or public.is_academic()
+       or reporter_id = auth.uid() or assignee_id = auth.uid())
+);
+
+drop policy if exists repairs_insert on public.asset_repairs;
+create policy repairs_insert on public.asset_repairs
+for insert to authenticated
+with check (public.is_active_user() and reporter_id = auth.uid());
+-- 状态流转只能由 Edge → fn_repair_transition
+
+alter table public.repair_events enable row level security;
+
+drop policy if exists repair_events_select on public.repair_events;
+create policy repair_events_select on public.repair_events
+for select to authenticated
+using (
+  public.is_active_user()
+  and exists (
+    select 1 from public.asset_repairs r
+    where r.id = repair_id
+      and (public.is_admin() or public.is_academic()
+           or r.reporter_id = auth.uid() or r.assignee_id = auth.uid())
+  )
+);
+
+-- -----------------------------------------------------------------------------
+-- 房间调拨
+-- -----------------------------------------------------------------------------
+
+alter table public.room_transfers enable row level security;
+
+drop policy if exists room_transfers_select on public.room_transfers;
+create policy room_transfers_select on public.room_transfers
+for select to authenticated
+using (
+  public.is_active_user()
+  and (public.is_admin() or public.is_academic() or applicant_id = auth.uid())
+);
+
+alter table public.room_transfer_items enable row level security;
+
+drop policy if exists room_transfer_items_select on public.room_transfer_items;
+create policy room_transfer_items_select on public.room_transfer_items
+for select to authenticated
+using (
+  public.is_active_user()
+  and exists (
+    select 1 from public.room_transfers t
+    where t.id = transfer_id
+      and (public.is_admin() or public.is_academic() or t.applicant_id = auth.uid())
+  )
+);
+
+-- -----------------------------------------------------------------------------
+-- 课表与调窜课
+-- -----------------------------------------------------------------------------
+
+alter table public.schedules enable row level security;
+
+drop policy if exists schedules_select on public.schedules;
+create policy schedules_select on public.schedules
+for select to authenticated
+using (
+  public.is_active_user()
+  and (public.is_academic() or teacher_id = auth.uid()
+       or class_id in (select public.my_class_ids()))
+);
+
+drop policy if exists schedules_write on public.schedules;
+create policy schedules_write on public.schedules
+for all to authenticated
+using (public.is_academic())
+with check (public.is_academic());
+
+alter table public.schedule_import_batches enable row level security;
+
+drop policy if exists schedule_batches_select on public.schedule_import_batches;
+create policy schedule_batches_select on public.schedule_import_batches
+for select to authenticated
+using (public.is_active_user() and public.is_academic());
+
+alter table public.schedule_conflicts enable row level security;
+
+drop policy if exists schedule_conflicts_select on public.schedule_conflicts;
+create policy schedule_conflicts_select on public.schedule_conflicts
+for select to authenticated
+using (public.is_active_user() and public.is_academic());
+
+alter table public.schedule_changes enable row level security;
+
+drop policy if exists schedule_changes_select on public.schedule_changes;
+create policy schedule_changes_select on public.schedule_changes
+for select to authenticated
+using (
+  public.is_active_user()
+  and (public.is_admin() or public.is_academic() or teacher_id = auth.uid())
+);
+
+drop policy if exists schedule_changes_insert on public.schedule_changes;
+create policy schedule_changes_insert on public.schedule_changes
+for insert to authenticated
+with check (
+  public.is_active_user()
+  and public.current_role() = &#x27;teacher&#x27;
+  and teacher_id = auth.uid()
+  and status = &#x27;pending_academic&#x27;
+);
+-- 审批只能走 Edge → fn_schedule_change_review
+
+alter table public.schedule_freezes enable row level security;
+
+drop policy if exists schedule_freezes_select on public.schedule_freezes;
+create policy schedule_freezes_select on public.schedule_freezes
+for select to authenticated
+using (
+  public.is_active_user()
+  and (public.is_academic() or teacher_id = auth.uid()
+       or class_id in (select public.my_class_ids()))
+);
+
+alter table public.schedule_overrides enable row level security;
+
+drop policy if exists schedule_overrides_select on public.schedule_overrides;
+create policy schedule_overrides_select on public.schedule_overrides
+for select to authenticated
+using (
+  public.is_active_user()
+  and (public.is_academic() or teacher_id = auth.uid()
+       or class_id in (select public.my_class_ids()))
+);
+
+-- -----------------------------------------------------------------------------
+-- 出勤、请假、上传授权
+-- -----------------------------------------------------------------------------
+
+alter table public.attendance_records enable row level security;
+
+drop policy if exists attendance_select on public.attendance_records;
+create policy attendance_select on public.attendance_records
+for select to authenticated
+using (
+  public.is_active_user()
+  and (
+    public.is_academic()
+    or student_id = auth.uid()
+    or (public.current_role() = &#x27;teacher&#x27; and class_id in (select public.my_class_ids()))
+  )
+);
+-- 无写策略：上传走 fn_attendance_upsert（校验教师/白名单学生）
+
+alter table public.leave_requests enable row level security;
+
+drop policy if exists leave_select on public.leave_requests;
+create policy leave_select on public.leave_requests
+for select to authenticated
+using (
+  public.is_active_user()
+  and (
+    public.is_academic()
+    or student_id = auth.uid()
+    or (public.current_role() = &#x27;teacher&#x27; and class_id in (select public.my_class_ids()))
+  )
+);
+
+drop policy if exists leave_insert on public.leave_requests;
+create policy leave_insert on public.leave_requests
+for insert to authenticated
+with check (
+  public.is_active_user()
+  and student_id = auth.uid()
+  and public.current_role() = &#x27;student&#x27;
+  and status = &#x27;pending&#x27;
+);
+
+alter table public.upload_grants enable row level security;
+
+drop policy if exists upload_grants_select on public.upload_grants;
+create policy upload_grants_select on public.upload_grants
+for select to authenticated
+using (
+  public.is_active_user()
+  and (
+    public.is_admin()
+    or public.is_academic()
+    or student_id = auth.uid()
+    or (public.current_role() = &#x27;teacher&#x27; and class_id in (select public.my_class_ids()))
+  )
+);
+-- 授权/回收只能走 Edge → fn_upload_grant
+
+-- -----------------------------------------------------------------------------
+-- 教师任务
+-- -----------------------------------------------------------------------------
+
+alter table public.teaching_tasks enable row level security;
+
+drop policy if exists tasks_select on public.teaching_tasks;
+create policy tasks_select on public.teaching_tasks
+for select to authenticated
+using (
+  public.is_active_user()
+  and (public.is_admin() or public.is_academic() or assignee_id = auth.uid())
+);
+-- 分配/批量导入/完成回填都走 Edge Function
+
+alter table public.task_import_batches enable row level security;
+
+drop policy if exists task_batches_select on public.task_import_batches;
+create policy task_batches_select on public.task_import_batches
+for select to authenticated
+using (public.is_active_user() and public.is_academic());
+
+commit;
+</textarea>
+</section><section class="panel" data-i="3">
+  <div class="panel-head"><div><h2>004 统计与业务视图</h2><p>台账、房间、出勤、SLA、任务与统计视图。</p></div>
+  <div class="actions"><button class="copy" data-i="3">复制本段 SQL</button><span class="state" data-state="3"></span></div></div>
+  <textarea spellcheck="false" readonly data-sql="3">-- =============================================================================
+-- 健康科技学院综合管理系统 · 004 统计与展示视图
+-- 注意：业务视图全部 security_invoker=true，底层表 RLS 继续生效；
+--       v_members 是唯一的&quot;目录视图&quot;，只暴露姓名/角色，用于课表等处显示人名。
+-- =============================================================================
+
+begin;
+
+-- 目录视图：只暴露 id / 姓名 / 角色 / 班级，避免前端为了显示教师姓名而拿到手机号
+create or replace view public.v_members as
+select p.id, p.full_name, p.role, p.class_id, p.is_active
+from public.profiles p
+where p.is_active;
+
+comment on view public.v_members is &#x27;人员目录（仅姓名/角色/班级），绕过 profiles 行级策略但最小化字段&#x27;;
+grant select on public.v_members to authenticated;
+
+-- 资产台账（含已分布、未分布、低库存标记）
+create or replace view public.v_asset_ledger as
+select
+  a.id, a.code, a.name, a.category, a.spec,
+  a.unit_price, a.quantity, a.total_price,
+  coalesce(sum(ra.qty), 0)::int as distributed_qty,
+  (a.quantity - coalesce(sum(ra.qty), 0))::int as undistributed_qty,
+  a.low_stock_threshold,
+  (a.quantity &lt;= a.low_stock_threshold) as low_stock,
+  a.room_id, r.name as room_name,
+  a.owner_id, m.full_name as owner_name,
+  a.purchase_date, a.expiry_date, a.status, a.note
+from public.assets a
+left join public.room_assets ra on ra.asset_id = a.id
+left join public.rooms r on r.id = a.room_id
+left join public.v_members m on m.id = a.owner_id
+group by a.id, r.name, m.full_name;
+
+alter view public.v_asset_ledger set (security_invoker = true);
+grant select on public.v_asset_ledger to authenticated;
+
+-- 房间汇总：物品种类、合计数量、合计金额
+create or replace view public.v_room_summary as
+select
+  r.id, r.code, r.name, r.building, r.floor, r.room_type, r.note, r.is_active,
+  r.owner_id, m.full_name as owner_name,
+  count(distinct ra.asset_id)::int as asset_kinds,
+  coalesce(sum(ra.qty), 0)::int as total_qty,
+  coalesce(sum(ra.qty * a.unit_price), 0)::numeric(14,2) as total_value,
+  coalesce(sum(ra.reserved_qty), 0)::int as reserved_qty
+from public.rooms r
+left join public.room_assets ra on ra.room_id = r.id
+left join public.assets a on a.id = ra.asset_id
+left join public.v_members m on m.id = r.owner_id
+where r.deleted_at is null
+group by r.id, m.full_name;
+
+alter view public.v_room_summary set (security_invoker = true);
+grant select on public.v_room_summary to authenticated;
+
+-- 房间内资产明细（演示/导出的&quot;明细页&quot;）
+create or replace view public.v_room_asset_detail as
+select
+  ra.room_id, r.code as room_code, r.name as room_name,
+  ra.asset_id, a.code as asset_code, a.name as asset_name, a.category,
+  ra.qty, ra.reserved_qty, (ra.qty - ra.reserved_qty) as available_qty,
+  a.unit_price, round(ra.qty * a.unit_price, 2) as subtotal,
+  m.full_name as owner_name
+from public.room_assets ra
+join public.rooms r on r.id = ra.room_id
+join public.assets a on a.id = ra.asset_id
+left join public.v_members m on m.id = a.owner_id;
+
+alter view public.v_room_asset_detail set (security_invoker = true);
+grant select on public.v_room_asset_detail to authenticated;
+
+-- 借出可用量（提交前的实时口径）
+create or replace view public.v_loan_available as
+select
+  ra.id, ra.room_id, r.name as room_name,
+  ra.asset_id, a.name as asset_name, a.code as asset_code,
+  ra.qty, ra.reserved_qty, (ra.qty - ra.reserved_qty) as available_qty
+from public.room_assets ra
+join public.rooms r on r.id = ra.room_id
+join public.assets a on a.id = ra.asset_id;
+
+alter view public.v_loan_available set (security_invoker = true);
+grant select on public.v_loan_available to authenticated;
+
+-- 出勤统计（按学生 + 课程）
+-- 出勤率 = (出勤 + 迟到 + 早退) / 应记录；请假率 = 准假 / 应记录
+create or replace view public.v_attendance_stats as
+select
+  semester_id, class_id, course_name, student_id,
+  count(*)::int as total_sessions,
+  count(*) filter (where status = &#x27;present&#x27;)::int as present_count,
+  count(*) filter (where status = &#x27;late&#x27;)::int as late_count,
+  count(*) filter (where status = &#x27;early_leave&#x27;)::int as early_leave_count,
+  count(*) filter (where status = &#x27;absent&#x27;)::int as absent_count,
+  count(*) filter (where status = &#x27;excused&#x27;)::int as excused_count,
+  round(
+    (count(*) filter (where status in (&#x27;present&#x27;,&#x27;late&#x27;,&#x27;early_leave&#x27;)))::numeric
+    / nullif(count(*), 0), 4
+  ) as attendance_rate,
+  round(
+    (count(*) filter (where status = &#x27;excused&#x27;))::numeric
+    / nullif(count(*), 0), 4
+  ) as leave_rate
+from public.attendance_records
+group by semester_id, class_id, course_name, student_id;
+
+alter view public.v_attendance_stats set (security_invoker = true);
+grant select on public.v_attendance_stats to authenticated;
+
+-- 班级/课程维度的出勤汇总
+create or replace view public.v_attendance_class_stats as
+select
+  semester_id, class_id, course_name,
+  count(*)::int as total_sessions,
+  count(distinct student_id)::int as student_count,
+  count(*) filter (where status = &#x27;present&#x27;)::int as present_count,
+  count(*) filter (where status = &#x27;excused&#x27;)::int as excused_count,
+  count(*) filter (where status = &#x27;absent&#x27;)::int as absent_count,
+  round(
+    (count(*) filter (where status in (&#x27;present&#x27;,&#x27;late&#x27;,&#x27;early_leave&#x27;)))::numeric
+    / nullif(count(*), 0), 4
+  ) as attendance_rate,
+  round(
+    (count(*) filter (where status = &#x27;excused&#x27;))::numeric
+    / nullif(count(*), 0), 4
+  ) as leave_rate
+from public.attendance_records
+group by semester_id, class_id, course_name;
+
+alter view public.v_attendance_class_stats set (security_invoker = true);
+grant select on public.v_attendance_class_stats to authenticated;
+
+-- 报修 SLA 视图
+create or replace view public.v_repair_sla as
+select
+  r.*,
+  (r.status not in (&#x27;closed&#x27;, &#x27;rejected&#x27;) and r.sla_due_at &lt; now()) as sla_breached,
+  case
+    when r.status in (&#x27;closed&#x27;, &#x27;rejected&#x27;) then null
+    else round(extract(epoch from (r.sla_due_at - now())) / 3600, 1)
+  end as hours_to_sla
+from public.asset_repairs r;
+
+alter view public.v_repair_sla set (security_invoker = true);
+grant select on public.v_repair_sla to authenticated;
+
+-- 任务有效状态（逾期由时间推导，不依赖人工改状态）
+create or replace view public.v_task_effective as
+select
+  t.*,
+  case
+    when t.status in (&#x27;completed&#x27;, &#x27;cancelled&#x27;) then t.status
+    when t.due_at &lt; now() then &#x27;overdue&#x27;
+    else t.status
+  end as effective_status,
+  round(extract(epoch from (t.due_at - now())) / 3600, 1) as hours_left
+from public.teaching_tasks t;
+
+alter view public.v_task_effective set (security_invoker = true);
+grant select on public.v_task_effective to authenticated;
+
+-- 导出统计（周起始为周一，Asia/Shanghai）
+create or replace view public.v_export_stats_weekly as
+select
+  e.actor_id,
+  max(e.actor_name) as actor_name,
+  date_trunc(&#x27;week&#x27;, e.created_at at time zone &#x27;Asia/Shanghai&#x27;)::date as week_start,
+  e.module,
+  count(*)::int as export_count,
+  coalesce(sum(e.row_count), 0)::int as total_rows
+from public.export_log e
+group by e.actor_id, date_trunc(&#x27;week&#x27;, e.created_at at time zone &#x27;Asia/Shanghai&#x27;)::date, e.module;
+
+alter view public.v_export_stats_weekly set (security_invoker = true);
+grant select on public.v_export_stats_weekly to authenticated;
+
+create or replace view public.v_export_stats_monthly as
+select
+  e.actor_id,
+  max(e.actor_name) as actor_name,
+  date_trunc(&#x27;month&#x27;, e.created_at at time zone &#x27;Asia/Shanghai&#x27;)::date as month_start,
+  count(*)::int as export_count,
+  coalesce(sum(e.row_count), 0)::int as total_rows,
+  count(distinct e.module)::int as module_count
+from public.export_log e
+group by e.actor_id, date_trunc(&#x27;month&#x27;, e.created_at at time zone &#x27;Asia/Shanghai&#x27;)::date;
+
+alter view public.v_export_stats_monthly set (security_invoker = true);
+grant select on public.v_export_stats_monthly to authenticated;
+
+-- 业务操作统计
+create or replace view public.v_operation_stats_weekly as
+select
+  o.actor_id,
+  max(o.actor_name) as actor_name,
+  date_trunc(&#x27;week&#x27;, o.created_at at time zone &#x27;Asia/Shanghai&#x27;)::date as week_start,
+  o.module,
+  o.action,
+  count(*)::int as action_count
+from public.operation_log o
+group by o.actor_id,
+         date_trunc(&#x27;week&#x27;, o.created_at at time zone &#x27;Asia/Shanghai&#x27;)::date,
+         o.module, o.action;
+
+alter view public.v_operation_stats_weekly set (security_invoker = true);
+grant select on public.v_operation_stats_weekly to authenticated;
+
+create or replace view public.v_operation_stats_monthly as
+select
+  o.actor_id,
+  max(o.actor_name) as actor_name,
+  date_trunc(&#x27;month&#x27;, o.created_at at time zone &#x27;Asia/Shanghai&#x27;)::date as month_start,
+  o.module,
+  count(*)::int as action_count
+from public.operation_log o
+group by o.actor_id, date_trunc(&#x27;month&#x27;, o.created_at at time zone &#x27;Asia/Shanghai&#x27;)::date, o.module;
+
+alter view public.v_operation_stats_monthly set (security_invoker = true);
+grant select on public.v_operation_stats_monthly to authenticated;
+
+-- 导出模块分布（管理员看全局；普通用户因 RLS 只能看到自己的行）
+create or replace view public.v_export_module_distribution as
+select module, count(*)::int as export_count, coalesce(sum(row_count), 0)::int as total_rows
+from public.export_log
+group by module;
+
+alter view public.v_export_module_distribution set (security_invoker = true);
+grant select on public.v_export_module_distribution to authenticated;
+
+commit;
+</textarea>
+</section><section class="panel" data-i="4">
+  <div class="panel-head"><div><h2>005 种子数据</h2><p>站点配置、学期、班级、房间、示例资产。</p></div>
+  <div class="actions"><button class="copy" data-i="4">复制本段 SQL</button><span class="state" data-state="4"></span></div></div>
+  <textarea spellcheck="false" readonly data-sql="4">-- =============================================================================
+-- 健康科技学院综合管理系统 · 005 初始化数据
+-- 只写入基础主数据（站点配置 / 学期 / 班级 / 房间 / 资产），不创建 auth 用户。
+-- 首个管理员请用 Edge Function admin-users 的 bootstrap 动作创建。
+-- =============================================================================
+
+begin;
+
+insert into public.site_config (id, title, subtitle, primary_color, repair_sla_normal_hours, repair_sla_urgent_hours, task_reminder_hours)
+values (1, &#x27;健康科技学院&#x27;, &#x27;综合管理系统&#x27;, &#x27;#0f766e&#x27;, 72, 24, 24)
+on conflict (id) do nothing;
+
+insert into public.semesters (id, name, start_date, end_date, is_current) values
+  (&#x27;11111111-1111-1111-1111-111111111101&#x27;, &#x27;2026-2027-1&#x27;, &#x27;2026-09-01&#x27;, &#x27;2027-01-15&#x27;, true),
+  (&#x27;11111111-1111-1111-1111-111111111102&#x27;, &#x27;2026-2027-2&#x27;, &#x27;2027-03-01&#x27;, &#x27;2027-07-10&#x27;, false)
+on conflict (name) do nothing;
+
+insert into public.classes (id, name, grade, major) values
+  (&#x27;22222222-2222-2222-2222-222222222201&#x27;, &#x27;2025级护理1班&#x27;, &#x27;2025&#x27;, &#x27;护理&#x27;),
+  (&#x27;22222222-2222-2222-2222-222222222202&#x27;, &#x27;2025级护理2班&#x27;, &#x27;2025&#x27;, &#x27;护理&#x27;),
+  (&#x27;22222222-2222-2222-2222-222222222203&#x27;, &#x27;2025级康复1班&#x27;, &#x27;2025&#x27;, &#x27;康复治疗技术&#x27;),
+  (&#x27;22222222-2222-2222-2222-222222222204&#x27;, &#x27;2025级健康管理1班&#x27;, &#x27;2025&#x27;, &#x27;健康管理&#x27;),
+  (&#x27;22222222-2222-2222-2222-222222222205&#x27;, &#x27;2026级护理1班&#x27;, &#x27;2026&#x27;, &#x27;护理&#x27;),
+  (&#x27;22222222-2222-2222-2222-222222222206&#x27;, &#x27;2026级康复1班&#x27;, &#x27;2026&#x27;, &#x27;康复治疗技术&#x27;)
+on conflict (id) do nothing;
+
+insert into public.rooms (id, code, name, building, floor, room_type, note) values
+  (&#x27;33333333-3333-3333-3333-333333333301&#x27;, &#x27;A101&#x27;, &#x27;基础护理实训室&#x27;, &#x27;A栋&#x27;, &#x27;1F&#x27;, &#x27;实训室&#x27;, &#x27;护理基础操作训练&#x27;),
+  (&#x27;33333333-3333-3333-3333-333333333302&#x27;, &#x27;A102&#x27;, &#x27;急救实训室&#x27;, &#x27;A栋&#x27;, &#x27;1F&#x27;, &#x27;实训室&#x27;, &#x27;心肺复苏、急救设备&#x27;),
+  (&#x27;33333333-3333-3333-3333-333333333303&#x27;, &#x27;A201&#x27;, &#x27;康复评定实训室&#x27;, &#x27;A栋&#x27;, &#x27;2F&#x27;, &#x27;实训室&#x27;, &#x27;康复评定器材&#x27;),
+  (&#x27;33333333-3333-3333-3333-333333333304&#x27;, &#x27;A202&#x27;, &#x27;物理治疗实训室&#x27;, &#x27;A栋&#x27;, &#x27;2F&#x27;, &#x27;实训室&#x27;, &#x27;理疗设备&#x27;),
+  (&#x27;33333333-3333-3333-3333-333333333305&#x27;, &#x27;B101&#x27;, &#x27;健康管理机房&#x27;, &#x27;B栋&#x27;, &#x27;1F&#x27;, &#x27;机房&#x27;, &#x27;健康管理软件实训&#x27;),
+  (&#x27;33333333-3333-3333-3333-333333333306&#x27;, &#x27;B102&#x27;, &#x27;多媒体教室&#x27;, &#x27;B栋&#x27;, &#x27;1F&#x27;, &#x27;教室&#x27;, &#x27;理论课&#x27;),
+  (&#x27;33333333-3333-3333-3333-333333333307&#x27;, &#x27;C101&#x27;, &#x27;耗材仓库&#x27;, &#x27;C栋&#x27;, &#x27;1F&#x27;, &#x27;仓库&#x27;, &#x27;低值易耗品&#x27;),
+  (&#x27;33333333-3333-3333-3333-333333333308&#x27;, &#x27;C102&#x27;, &#x27;设备库房&#x27;, &#x27;C栋&#x27;, &#x27;1F&#x27;, &#x27;仓库&#x27;, &#x27;备用设备&#x27;)
+on conflict (id) do nothing;
+
+insert into public.assets (id, code, name, category, spec, unit_price, quantity, room_id, purchase_date, expiry_date, low_stock_threshold, note) values
+  (&#x27;44444444-4444-4444-4444-444444444401&#x27;, &#x27;ZC-2026-0001&#x27;, &#x27;成人护理模型&#x27;, &#x27;教学模型&#x27;, &#x27;全功能护理人&#x27;, 3800.00, 8,
+   &#x27;33333333-3333-3333-3333-333333333301&#x27;, &#x27;2025-09-10&#x27;, &#x27;2030-09-09&#x27;, 2, &#x27;含更换皮肤&#x27;),
+  (&#x27;44444444-4444-4444-4444-444444444402&#x27;, &#x27;ZC-2026-0002&#x27;, &#x27;心肺复苏模拟人&#x27;, &#x27;教学模型&#x27;, &#x27;CPR 带反馈&#x27;, 6200.00, 4,
+   &#x27;33333333-3333-3333-3333-333333333302&#x27;, &#x27;2025-09-10&#x27;, &#x27;2030-09-09&#x27;, 1, null),
+  (&#x27;44444444-4444-4444-4444-444444444403&#x27;, &#x27;ZC-2026-0003&#x27;, &#x27;康复评定训练组件&#x27;, &#x27;康复设备&#x27;, &#x27;套装&#x27;, 8600.00, 6,
+   &#x27;33333333-3333-3333-3333-333333333303&#x27;, &#x27;2025-10-15&#x27;, &#x27;2030-10-14&#x27;, 2, null),
+  (&#x27;44444444-4444-4444-4444-444444444404&#x27;, &#x27;ZC-2026-0004&#x27;, &#x27;中频治疗仪&#x27;, &#x27;康复设备&#x27;, &#x27;电脑中频&#x27;, 2600.00, 10,
+   &#x27;33333333-3333-3333-3333-333333333304&#x27;, &#x27;2025-10-15&#x27;, &#x27;2029-10-14&#x27;, 3, null),
+  (&#x27;44444444-4444-4444-4444-444444444405&#x27;, &#x27;ZC-2026-0005&#x27;, &#x27;健康管理一体机&#x27;, &#x27;健康监测&#x27;, &#x27;身高体重血压一体&#x27;, 12800.00, 3,
+   &#x27;33333333-3333-3333-3333-333333333305&#x27;, &#x27;2025-11-01&#x27;, &#x27;2030-10-31&#x27;, 1, null),
+  (&#x27;44444444-4444-4444-4444-444444444406&#x27;, &#x27;HC-2026-0001&#x27;, &#x27;一次性护理手套&#x27;, &#x27;低值耗材&#x27;, &#x27;M 码 / 100 只&#x27;, 35.00, 120,
+   &#x27;33333333-3333-3333-3333-333333333307&#x27;, &#x27;2026-08-20&#x27;, &#x27;2029-08-19&#x27;, 40, &#x27;按盒计数&#x27;),
+  (&#x27;44444444-4444-4444-4444-444444444407&#x27;, &#x27;HC-2026-0002&#x27;, &#x27;医用棉签&#x27;, &#x27;低值耗材&#x27;, &#x27;10cm / 100 支&#x27;, 8.50, 200,
+   &#x27;33333333-3333-3333-3333-333333333307&#x27;, &#x27;2026-08-20&#x27;, &#x27;2029-08-19&#x27;, 60, null),
+  (&#x27;44444444-4444-4444-4444-444444444408&#x27;, &#x27;HC-2026-0003&#x27;, &#x27;75% 酒精消毒液&#x27;, &#x27;低值耗材&#x27;, &#x27;500ml&#x27;, 12.00, 150,
+   &#x27;33333333-3333-3333-3333-333333333307&#x27;, &#x27;2026-09-01&#x27;, &#x27;2028-08-31&#x27;, 50, &#x27;易燃，避光存放&#x27;),
+  (&#x27;44444444-4444-4444-4444-444444444409&#x27;, &#x27;SB-2026-0001&#x27;, &#x27;投影仪&#x27;, &#x27;多媒体设备&#x27;, &#x27;1080P&#x27;, 4200.00, 2,
+   &#x27;33333333-3333-3333-3333-333333333306&#x27;, &#x27;2024-09-01&#x27;, null, 1, null),
+  (&#x27;44444444-4444-4444-4444-444444444410&#x27;, &#x27;SB-2026-0002&#x27;, &#x27;移动白板&#x27;, &#x27;教学家具&#x27;, &#x27;120×90cm&#x27;, 480.00, 5,
+   &#x27;33333333-3333-3333-3333-333333333306&#x27;, &#x27;2025-09-01&#x27;, null, 2, null)
+on conflict (id) do nothing;
+
+insert into public.room_assets (room_id, asset_id, qty, reserved_qty) values
+  (&#x27;33333333-3333-3333-3333-333333333301&#x27;, &#x27;44444444-4444-4444-4444-444444444401&#x27;, 6, 0),
+  (&#x27;33333333-3333-3333-3333-333333333301&#x27;, &#x27;44444444-4444-4444-4444-444444444406&#x27;, 60, 0),
+  (&#x27;33333333-3333-3333-3333-333333333301&#x27;, &#x27;44444444-4444-4444-4444-444444444407&#x27;, 100, 0),
+  (&#x27;33333333-3333-3333-3333-333333333302&#x27;, &#x27;44444444-4444-4444-4444-444444444402&#x27;, 3, 0),
+  (&#x27;33333333-3333-3333-3333-333333333302&#x27;, &#x27;44444444-4444-4444-4444-444444444408&#x27;, 40, 0),
+  (&#x27;33333333-3333-3333-3333-333333333303&#x27;, &#x27;44444444-4444-4444-4444-444444444403&#x27;, 5, 0),
+  (&#x27;33333333-3333-3333-3333-333333333304&#x27;, &#x27;44444444-4444-4444-4444-444444444404&#x27;, 8, 0),
+  (&#x27;33333333-3333-3333-3333-333333333305&#x27;, &#x27;44444444-4444-4444-4444-444444444405&#x27;, 2, 0),
+  (&#x27;33333333-3333-3333-3333-333333333306&#x27;, &#x27;44444444-4444-4444-4444-444444444409&#x27;, 2, 0),
+  (&#x27;33333333-3333-3333-3333-333333333306&#x27;, &#x27;44444444-4444-4444-4444-444444444410&#x27;, 3, 0),
+  (&#x27;33333333-3333-3333-3333-333333333307&#x27;, &#x27;44444444-4444-4444-4444-444444444406&#x27;, 40, 0),
+  (&#x27;33333333-3333-3333-3333-333333333307&#x27;, &#x27;44444444-4444-4444-4444-444444444407&#x27;, 80, 0),
+  (&#x27;33333333-3333-3333-3333-333333333307&#x27;, &#x27;44444444-4444-4444-4444-444444444408&#x27;, 90, 0),
+  (&#x27;33333333-3333-3333-3333-333333333308&#x27;, &#x27;44444444-4444-4444-4444-444444444401&#x27;, 2, 0),
+  (&#x27;33333333-3333-3333-3333-333333333308&#x27;, &#x27;44444444-4444-4444-4444-444444444404&#x27;, 2, 0),
+  (&#x27;33333333-3333-3333-3333-333333333308&#x27;, &#x27;44444444-4444-4444-4444-444444444410&#x27;, 2, 0)
+on conflict (room_id, asset_id) do nothing;
+
+commit;
+</textarea>
+</section><section class="panel" data-i="5">
+  <div class="panel-head"><div><h2>006 Storage 桶与策略</h2><p>branding / attachments / imports / exports。</p></div>
+  <div class="actions"><button class="copy" data-i="5">复制本段 SQL</button><span class="state" data-state="5"></span></div></div>
+  <textarea spellcheck="false" readonly data-sql="5">-- =============================================================================
+-- 健康科技学院综合管理系统 · 006 Storage 桶与策略
+-- 说明：业务文件全部私有，通过 Edge Function 生成短期签名 URL；
+--       仅 Logo 桶公开读，前端可直接显示。
+-- =============================================================================
+
+begin;
+
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values
+  (&#x27;branding&#x27;, &#x27;branding&#x27;, true, 2097152,
+   array[&#x27;image/png&#x27;,&#x27;image/jpeg&#x27;,&#x27;image/webp&#x27;]),
+  (&#x27;attachments&#x27;, &#x27;attachments&#x27;, false, null,
+   array[&#x27;image/png&#x27;,&#x27;image/jpeg&#x27;,&#x27;image/webp&#x27;,&#x27;image/heic&#x27;,&#x27;video/mp4&#x27;,&#x27;application/pdf&#x27;]),
+  (&#x27;imports&#x27;, &#x27;imports&#x27;, false, null,
+   array[&#x27;text/csv&#x27;,&#x27;application/vnd.ms-excel&#x27;,
+         &#x27;application/vnd.openxmlformats-officedocument.spreadsheetml.sheet&#x27;]),
+  (&#x27;exports&#x27;, &#x27;exports&#x27;, false, null,
+   array[&#x27;text/csv&#x27;,&#x27;application/vnd.ms-excel&#x27;,
+         &#x27;application/vnd.openxmlformats-officedocument.spreadsheetml.sheet&#x27;])
+on conflict (id) do nothing;
+
+-- 公开读：仅品牌 Logo
+drop policy if exists branding_public_read on storage.objects;
+create policy branding_public_read on storage.objects
+for select to anon, authenticated
+using (bucket_id = &#x27;branding&#x27;);
+
+-- 附件：登录用户只能上传到自己的 uid 目录
+drop policy if exists attachments_insert_own on storage.objects;
+create policy attachments_insert_own on storage.objects
+for insert to authenticated
+with check (
+  bucket_id = &#x27;attachments&#x27;
+  and (storage.foldername(name))[1] = auth.uid()::text
+);
+
+-- 附件：本人可读、可改、可删
+drop policy if exists attachments_select_own on storage.objects;
+create policy attachments_select_own on storage.objects
+for select to authenticated
+using (bucket_id = &#x27;attachments&#x27; and owner_id = auth.uid());
+
+drop policy if exists attachments_update_own on storage.objects;
+create policy attachments_update_own on storage.objects
+for update to authenticated
+using (bucket_id = &#x27;attachments&#x27; and owner_id = auth.uid())
+with check (bucket_id = &#x27;attachments&#x27; and owner_id = auth.uid());
+
+drop policy if exists attachments_delete_own on storage.objects;
+create policy attachments_delete_own on storage.objects
+for delete to authenticated
+using (bucket_id = &#x27;attachments&#x27; and owner_id = auth.uid());
+
+-- 管理员可读取全部附件元数据（实际下载仍建议走签名 URL）
+drop policy if exists attachments_select_admin on storage.objects;
+create policy attachments_select_admin on storage.objects
+for select to authenticated
+using (bucket_id = &#x27;attachments&#x27; and public.is_admin());
+
+-- imports / exports / branding 不开放前端写，只能由 Edge Function（service_role）写入
+
+commit;
+</textarea>
+</section></main>
+  </div>
+  <footer>复制按钮会优先调用系统剪贴板；若浏览器拦截，会自动选中文本，按 Ctrl/Cmd + C 复制。</footer>
+</div>
+<script>
+const tabs=[...document.querySelectorAll('.tab')], panels=[...document.querySelectorAll('.panel')];
+tabs.forEach(t=>t.addEventListener('click',()=>{
+  const i=t.dataset.i;tabs.forEach(x=>x.classList.toggle('active',x.dataset.i===i));panels.forEach(p=>p.classList.toggle('active',p.dataset.i===i));
+}));
+async function copyText(text){
+  try{await navigator.clipboard.writeText(text);return true;}catch(e){}
+  const ta=document.createElement('textarea');ta.value=text;ta.style.position='fixed';ta.style.opacity='0';document.body.appendChild(ta);ta.focus();ta.select();
+  let ok=false;try{ok=document.execCommand('copy');}catch(e){}document.body.removeChild(ta);return ok;
+}
+document.querySelectorAll('.copy').forEach(btn=>btn.addEventListener('click',async()=>{
+  const i=btn.dataset.i, ta=document.querySelector(`textarea[data-sql="${i}"]`), state=document.querySelector(`.state[data-state="${i}"]`);
+  const ok=await copyText(ta.value);
+  state.textContent=ok?'已复制':'请手动复制';
+  if(!ok){ta.focus();ta.select();}
+  setTimeout(()=>state.textContent='',3500);
+}));
+</script></body></html>
