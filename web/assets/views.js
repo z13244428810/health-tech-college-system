@@ -1376,16 +1376,26 @@
 
   function importSchedule(A) {
     const textarea = h("textarea", { class: "textarea", id: "schedule-import", placeholder: "学期,周次,星期,节次,开始时间,结束时间,班级,课程,教师工号,教室\n2026-2027-1,1-18,1,1-2,08:00,09:40,2025级护理1班,基础护理学,T2026001,A101" });
-    const file = h("input", { type: "file", accept: ".csv,text/csv", class: "hidden", onchange: async (e) => {
+    const file = h("input", { type: "file", accept: ".csv,.xlsx,.xls,text/csv", class: "hidden", onchange: async (e) => {
       const f = e.target.files && e.target.files[0]; if (!f) return;
-      textarea.value = await f.text();
+      if (/^.*\.(xlsx|xls)$/i.test(f.name)) {
+        try {
+          const mod = await import("https://cdn.jsdelivr.net/npm/xlsx@0.18.5/+esm");
+          const XLSX = mod.default || mod;
+          const wb = XLSX.read(await f.arrayBuffer(), { type: "array" });
+          textarea.value = XLSX.utils.sheet_to_csv(wb.Sheets[wb.SheetNames[0]]);
+          toast("已读取 Excel 第一个工作表，请核对后导入", "ok");
+        } catch (err) { toast("Excel 解析失败，请另存为 CSV 后导入", "err"); }
+      } else {
+        textarea.value = await f.text();
+      }
     } });
     A.modal({
       title: "导入课表（带周次）", width: "760px",
       body: h("div", { class: "stack" },
         A.alert("周次支持 1-18、3-8、1,3,5 等写法；非连续周次会自动拆成多条课表。系统按“同学期 + 同星期 + 时间重叠 + 周次重叠”检查班级、教师、教室冲突。", "info"),
         h("div", { class: "flex" }, h("button", { class: "btn btn-ghost", onclick: () => downloadCsv("课表导入模板.csv", ["学期", "周次", "星期", "节次", "开始时间", "结束时间", "班级", "课程", "教师工号", "教室"], []) }, "下载模板"),
-          h("label", { class: "btn btn-ghost" }, "选择 CSV", file)),
+          h("label", { class: "btn btn-ghost" }, "选择 Excel / CSV", file)),
         textarea),
       footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "取消"),
         h("button", { class: "btn btn-primary", onclick: async () => {
