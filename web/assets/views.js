@@ -119,6 +119,29 @@
   }
 
   /* ---------------- 工作台（行政 / 教师） ---------------- */
+  function homeNoticeColumn(A, kind, rows) {
+    const label = kind === "notice" ? "公告" : "公示";
+    const tone = kind === "notice" ? "brand" : "info";
+    return h("div", { class: "stack", style: "gap:10px" },
+      h("div", { class: "flex-between" },
+        h("div", { class: "flex", style: "gap:8px" }, h("span", { class: "badge " + tone }, label), h("b", {}, kind === "notice" ? "最新公告" : "最新公示")),
+        h("button", { class: "btn btn-sm btn-ghost", onclick: () => A.go(kind) }, "查看全部")),
+      rows.length ? rows.map((n) => h("div", { class: "todo", style: "cursor:pointer", onclick: () => A.go(kind) },
+        h("span", { class: "t-dot " + (kind === "notice" ? "" : "blue") }),
+        h("div", { class: "t-body" }, h("b", {}, n.title), h("span", {}, String(n.body || "").replace(/\s+/g, " ").slice(0, 46) + (String(n.body || "").length > 46 ? "…" : ""))),
+        h("span", { class: "t-time" }, fmtDateTime(n.published_at || n.created_at)))) : A.empty(`暂无${label}`));
+  }
+
+  function homeNoticeCard(A) {
+    if (!A.can("notice") && !A.can("publicity")) return null;
+    const notices = (A.store.notices || []).filter((n) => n.kind === "notice" && canSeeNotice(A, n)).slice(0, 3);
+    const publics = (A.store.notices || []).filter((n) => n.kind === "publicity" && canSeeNotice(A, n)).slice(0, 3);
+    return card("公告与公示", h("div", { class: "grid grid-2", style: "gap:18px" },
+      homeNoticeColumn(A, "notice", notices), homeNoticeColumn(A, "publicity", publics)), {
+      sub: "首页展示当前账号可见的最新内容",
+    });
+  }
+
   A.views.dashboard = function (A) {
     const st = A.store;
     const p = A.profile;
@@ -235,7 +258,7 @@
         h("div", { class: "bar-track mt-8" }, h("div", { class: "bar-fill", style: `width:${Math.min(100, Math.round((r.total_qty / 220) * 100))}%` }))))),
     { actions: [h("button", { class: "btn btn-sm btn-ghost", onclick: () => A.go("rooms") }, "房间视图")] });
 
-    return h("div", {}, hero, stats, h("div", { class: "grid grid-2 mt-16", style: "grid-template-columns:1.35fr .65fr" }, todoCard, quick), h("div", { class: "mt-16" }, roomsCard));
+    return h("div", {}, hero, stats, h("div", { class: "mt-16" }, homeNoticeCard(A)), h("div", { class: "grid grid-2 mt-16", style: "grid-template-columns:1.35fr .65fr" }, todoCard, quick), h("div", { class: "mt-16" }, roomsCard));
   };
 
   function counselorDashboard(A) {
@@ -286,7 +309,7 @@
       card("待审批请假", pendingBody, { tight: true, actions: [h("button", { class: "btn btn-sm btn-ghost", onclick: () => A.go("leave") }, "全部")] }),
       card("我的班级", classBody, { tight: true }));
 
-    return h("div", {}, hero, stats, grid);
+    return h("div", {}, hero, stats, h("div", { class: "mt-16" }, homeNoticeCard(A)), grid);
   }
 
   function studentDashboard(A) {
@@ -351,7 +374,7 @@
       actions: [h("button", { class: "btn btn-sm btn-ghost", onclick: () => A.go("notifications") }, "全部")],
     });
 
-    return h("div", {}, hero, stats,
+    return h("div", {}, hero, stats, h("div", { class: "mt-16" }, homeNoticeCard(A)),
       h("div", { class: "grid grid-2 mt-16", style: "grid-template-columns:1.2fr .8fr" }, todayCard, h("div", { class: "stack" }, leaveCard, noticeCard)));
   }
 
