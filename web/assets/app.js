@@ -27,6 +27,16 @@
     student: ["dashboard", "schedule", "attendance", "leave", "loans", "notifications"],
   };
 
+  // 功能权限只有两级：查看 view / 操作 operate；管理员始终拥有全部操作权。
+  // 默认值沿用旧角色可见范围，但教师/教务的请假只读，辅导员/管理员可审批。
+  const DEFAULT_PERMS = {
+    admin: Object.fromEntries(ASSIGNABLE_PAGES.map((k) => [k, "operate"])),
+    academic: Object.fromEntries(ACCESS.academic.map((k) => [k, k === "leave" ? "view" : "operate"])),
+    teacher: Object.fromEntries(ACCESS.teacher.map((k) => [k, ["assets", "rooms", "schedule", "stats", "leave"].includes(k) ? "view" : "operate"])),
+    counselor: { dashboard: "view", leave: "operate", attendance: "view", loans: "view", notifications: "view" },
+    student: { dashboard: "view", schedule: "view", attendance: "view", leave: "operate", loans: "operate", notifications: "view" },
+  };
+
   const NAV = [
     { title: "概览", items: [{ id: "dashboard", label: "工作台", icon: "⌂" }] },
     {
@@ -485,18 +495,42 @@
       return this.allowedPages().includes(path);
     },
 
-    // 管理员可在“用户与权限”中分配教师/辅导员/教务/学生的页面访问；管理员始终全部可见
+    // 旧的数组配置按“可操作”兼容；新配置为 {页面: "view"|"operate"}。
+    rolePermissionMap(role) {
+      if (!role) return {};
+      if (role === "admin") return { ...DEFAULT_PERMS.admin };
+      const configured = this.site?.role_permissions?.[role];
+      if (Array.isArray(configured)) {
+        return Object.fromEntries(configured.filter((k) => ASSIGNABLE_PAGES.includes(k)).map((k) => [k, ((role === "teacher" || role === "academic") && k === "leave") ? "view" : "operate"]));
+      }
+      if (configured && typeof configured === "object") {
+        const out = {};
+        for (const k of ASSIGNABLE_PAGES) {
+          const v = configured[k];
+          if (v === "operate" || v === "view") out[k] = v;
+        }
+        return out;
+      }
+      return { ...(DEFAULT_PERMS[role] || {}) };
+    },
+
+    // 管理员可在“用户与权限”中分配查看/操作；管理员始终全部可见、全部可操作
     allowedPages() {
       const role = this.profile?.role;
       if (!role) return [];
       if (role === "admin") return ACCESS.admin;
-      const configured = this.site?.role_permissions?.[role];
-      if (Array.isArray(configured)) return configured.filter((k) => ASSIGNABLE_PAGES.includes(k));
-      return ACCESS[role] || [];
+      return Object.keys(this.rolePermissionMap(role)).filter((k) => ASSIGNABLE_PAGES.includes(k));
+    },
+
+    canOperate(path) {
+      const role = this.profile?.role;
+      if (!role) return false;
+      if (role === "admin") return true;
+      return this.rolePermissionMap(role)[path] === "operate";
     },
 
     pageDefaults(role) {
-      return (ACCESS[role] || []).filter((k) => ASSIGNABLE_PAGES.includes(k));
+      return { ...(DEFAULT_PERMS[role] || {}) };
     },
 
     visibleNotifications() {
@@ -518,6 +552,8 @@
       let [title, sub] = TITLES[this.route] || ["页面不存在", ""];
       if (this.profile.role === "student" && this.route === "attendance") { title = "我的出勤"; sub = "仅展示本人记录"; }
       if (this.profile.role === "student" && this.route === "leave") { title = "我的请假"; sub = "提交与查看本人请假"; }
+      if (this.route === "leave" && ["teacher", "academic"].includes(this.profile.role)) { title = "请假记录"; sub = "只读查看；审批仅由辅导员和管理员办理"; }
+      if (this.route === "leave" && this.profile.role === "counselor") { title = "请假审批"; sub = "审批本人负责班级的请假"; }
       document.getElementById("top-title").textContent = title;
       document.getElementById("top-sub").textContent = sub;
       document.getElementById("top-role").replaceChildren(roleBadge(this.profile.role));
@@ -528,6 +564,7 @@
         const fn = this.views[this.route] || this.views.notFound;
         const el = fn ? fn(this) : h("div", { class: "empty" }, h("b", {}, "页面不存在"), "请从左侧导航进入");
         view.appendChild(el);
+        this.applyViewOnly(view);
       } catch (e) {
         console.error(e);
         view.appendChild(h("div", { class: "alert danger" }, h("span", { class: "a-ico" }, "!"), h("div", {}, "页面渲染失败：" + e.message)));
@@ -619,6 +656,19 @@
           h("div", { class: "modal-body" }, body),
           footer ? h("div", { class: "modal-foot" }, footer) : null));
       document.getElementById("modal-root").appendChild(mask);
+      this.applyViewOnly(mask);
+    },
+
+    // 查看权限只读：隐藏会改数据的按钮；详情、导出、筛选等只读按钮保留。
+    applyViewOnly(root) {
+      if (this.canOperate(this.route)) return;
+      const writeText = /(新增|编辑|删除|导入|提交|审批|通过|驳回|保存|申请|发起|归还|调拨|分配|完成|移除|改派|停用|启用|重置|上传|录入|登记|处置|处理|撤回|发布|清理)/;
+      root.querySelectorAll("button").forEach((btn) => {
+        const text = String(btn.textContent || "").trim();
+        if (text && writeText.test(text) && !/(查看|详情|导出|返回|关闭|取消|刷新|筛选|搜索|登录|退出)/.test(text)) {
+          btn.style.display = "none";
+        }
+      });
     },
 
     closeModal() {
@@ -777,7 +827,11 @@
       apply("assets", assets);
       apply("roomAssets", roomAssets);
       apply("repairs", repairs);
-      apply("schedules", schedules);
+      apply("schedules", schedules, (row) => ({
+        ...row,
+        teacher_name: row.teacher_id ? pName(row.teacher_id) : "未指定教师",
+        class_name: cName(row.class_id),
+      }));
       apply("changes", changes);
       apply("overrides", overrides);
       apply("tasks", tasks);

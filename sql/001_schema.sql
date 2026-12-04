@@ -418,7 +418,7 @@ create table if not exists public.schedules (
   semester_id     uuid not null references public.semesters (id) on delete cascade,
   class_id        uuid not null references public.classes (id) on delete restrict,
   course_name     text not null,
-  teacher_id      uuid not null references public.profiles (id) on delete restrict,
+  teacher_id      uuid references public.profiles (id) on delete set null, -- 周课表格可先导入、后补教师
   room_text       text,                       -- 教室/实训室名称（导入时按文本匹配冲突）
   weekday         smallint not null check (weekday between 1 and 7),
   start_time      time not null,

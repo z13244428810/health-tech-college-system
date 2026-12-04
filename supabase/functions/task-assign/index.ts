@@ -2,7 +2,7 @@
 // 教师任务单条/批量分配：按工号匹配，逐行校验，生成批次与错误报告。
 
 import { handle, readJson, assert, ok, HttpError, clientIp } from "../_shared/http.ts";
-import { requireUser, assertActor } from "../_shared/auth.ts";
+import { requireUser, assertActor, assertModulePermission } from "../_shared/auth.ts";
 import { writeLog } from "../_shared/log.ts";
 import { toCsv, uploadCsv, stamp } from "../_shared/sheets.ts";
 
@@ -24,7 +24,8 @@ const MAX_TASKS = 200;
 
 Deno.serve((req) =>
   handle(req, async (req, requestId) => {
-    const { profile, db } = await requireUser(req, ["admin"]);
+    const { profile, db } = await requireUser(req);
+    await assertModulePermission(db, profile, "tasks", "operate");
     const body = await readJson<{
       actor_uid?: string;
       mode?: "single" | "batch";

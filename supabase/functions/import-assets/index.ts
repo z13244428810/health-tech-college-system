@@ -3,7 +3,7 @@
 // 前端负责 xlsx/csv 解析与字段映射，本函数只接收对象行。
 
 import { handle, readJson, assert, ok, HttpError, clientIp } from "../_shared/http.ts";
-import { requireUser, assertActor } from "../_shared/auth.ts";
+import { requireUser, assertActor, assertModulePermission } from "../_shared/auth.ts";
 import { writeLog } from "../_shared/log.ts";
 import { toCsv, uploadCsv, stamp } from "../_shared/sheets.ts";
 
@@ -27,7 +27,8 @@ const MAX_ROWS = 2000;
 
 Deno.serve((req) =>
   handle(req, async (req, requestId) => {
-    const { profile, db } = await requireUser(req, ["admin"]);
+    const { profile, db } = await requireUser(req);
+    await assertModulePermission(db, profile, "assets", "operate");
     const body = await readJson<{ actor_uid?: string; rows?: AssetRow[]; file_name?: string }>(req);
     assertActor(body.actor_uid, profile);
 

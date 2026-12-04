@@ -1,11 +1,12 @@
 // supabase/functions/asset-loan-request/index.ts
 // 学生 / 教师 / 辅导员 / 教务 / 管理员提交借出申请，真正写入 asset_loans 并预占 room_assets。
 import { handle, readJson, assert, ok, HttpError } from "../_shared/http.ts";
-import { requireUser, assertActor } from "../_shared/auth.ts";
+import { requireUser, assertActor, assertModulePermission } from "../_shared/auth.ts";
 
 Deno.serve((req) =>
   handle(req, async (req, requestId) => {
-    const { profile, db } = await requireUser(req, ["admin", "academic", "teacher", "counselor", "student"]);
+    const { profile, db } = await requireUser(req);
+    await assertModulePermission(db, profile, "loans", "operate");
     const body = await readJson<{
       actor_uid?: string;
       room_id?: string;

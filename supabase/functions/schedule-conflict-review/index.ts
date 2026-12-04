@@ -1,10 +1,11 @@
 // supabase/functions/schedule-conflict-review/index.ts
 import { handle, readJson, assert, ok, HttpError } from "../_shared/http.ts";
-import { requireUser, assertActor } from "../_shared/auth.ts";
+import { requireUser, assertActor, assertModulePermission } from "../_shared/auth.ts";
 
 Deno.serve((req) =>
   handle(req, async (req, requestId) => {
-    const { profile, db } = await requireUser(req, ["admin"]);
+    const { profile, db } = await requireUser(req);
+    await assertModulePermission(db, profile, "schedule", "operate");
     const body = await readJson<{
       actor_uid?: string;
       conflict_id?: string;

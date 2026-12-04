@@ -2,12 +2,13 @@
 // 教师回填任务状态；不要求佐证材料，只记录完成时间与说明。
 
 import { handle, readJson, assert, ok, HttpError, clientIp } from "../_shared/http.ts";
-import { requireUser, assertActor } from "../_shared/auth.ts";
+import { requireUser, assertActor, assertModulePermission } from "../_shared/auth.ts";
 import { writeLog } from "../_shared/log.ts";
 
 Deno.serve((req) =>
   handle(req, async (req, requestId) => {
-    const { profile, db } = await requireUser(req, ["teacher"]);
+    const { profile, db } = await requireUser(req);
+    await assertModulePermission(db, profile, "tasks", "operate");
     const body = await readJson<{
       actor_uid?: string;
       task_id?: string;

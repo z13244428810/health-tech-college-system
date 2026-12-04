@@ -69,6 +69,32 @@ export async function requireUser(
   return { user: { id: data.user.id, email: data.user.email }, profile, db };
 }
 
+// 功能权限只有 view / operate 两级，管理员不受限。
+// page 使用页面键：assets / rooms / loans / repairs / schedule / changes /
+// attendance / leave / tasks / stats / logs / notifications。
+export async function assertModulePermission(
+  db: SupabaseClient,
+  profile: Profile,
+  page: string,
+  action: "view" | "operate" = "operate",
+): Promise<void> {
+  if (profile.role === "admin") return;
+  const { data, error } = await db.from("site_config")
+    .select("role_permissions").eq("id", 1).maybeSingle();
+  if (error) throw new HttpError(500, "INTERNAL", "读取功能权限失败");
+  const rolePerms = (data?.role_permissions as Record<string, unknown> | null)?.[profile.role];
+  let level: string | undefined;
+  if (Array.isArray(rolePerms)) {
+    level = rolePerms.includes(page) ? "operate" : undefined;
+  } else if (rolePerms && typeof rolePerms === "object") {
+    const v = (rolePerms as Record<string, unknown>)[page];
+    level = v === "view" || v === "operate" ? String(v) : undefined;
+  }
+  if (!level || (action === "operate" && level !== "operate")) {
+    throw new HttpError(403, "FORBIDDEN", `当前角色没有该功能的${action === "operate" ? "操作" : "查看"}权限`);
+  }
+}
+
 // 敏感写必须显式传 actor_uid，且与 JWT 的 sub 一致
 export function assertActor(bodyActor: unknown, profile: Profile): void {
   if (typeof bodyActor !== "string" || !bodyActor) {

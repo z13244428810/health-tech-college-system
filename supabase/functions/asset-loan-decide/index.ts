@@ -1,10 +1,11 @@
 // supabase/functions/asset-loan-decide/index.ts
 import { handle, readJson, assert, ok, HttpError } from "../_shared/http.ts";
-import { requireUser, assertActor } from "../_shared/auth.ts";
+import { requireUser, assertActor, assertModulePermission } from "../_shared/auth.ts";
 
 Deno.serve((req) =>
   handle(req, async (req, requestId) => {
     const { profile, db } = await requireUser(req);
+    await assertModulePermission(db, profile, "loans", "operate");
     const body = await readJson<{
       actor_uid?: string;
       loan_id?: string;

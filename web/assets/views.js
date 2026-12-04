@@ -101,6 +101,12 @@
     const dates = Array.from({ length: 7 }, (_, i) => { const d = new Date(monday); d.setDate(monday.getDate() + i); return d.toISOString().slice(0, 10); });
     return { start: dates[0], end: dates[6], dates };
   }
+  const SCHEDULE_PERIOD_TIMES = { "1-2": "08:00", "3-4": "10:00", "5-6": "13:30", "7-8": "15:30", "9-10": "18:00" };
+  function schedulePeriodKey(s) {
+    if (s.period) return String(s.period).replace(/第|节/g, "").trim();
+    const t = String(s.start_time || "").slice(0, 5);
+    return Object.keys(SCHEDULE_PERIOD_TIMES).find((k) => SCHEDULE_PERIOD_TIMES[k] === t) || "";
+  }
   function scheduleInWeek(s, week) {
     if (!week) return true;
     const ws = Number(s.weeks_start || 1), we = Math.min(20, Number(s.weeks_end || 20));
@@ -414,8 +420,8 @@
     const rightActions = [
       h("button", { class: "btn btn-ghost", onclick: () => downloadCsv("房间资产导入模板.csv", ["品名", "类型", "单价", "数量", "资产编号", "房间编号"], []) }, "下载模板"),
       h("button", { class: "btn btn-ghost", onclick: () => exportAssets(A, rows) }, "导出"),
-      A.isAdmin() ? h("button", { class: "btn btn-ghost", onclick: () => importAssetsModal(A) }, "批量导入") : null,
-      A.isAdmin() ? h("button", { class: "btn btn-primary", onclick: () => assetForm(A) }, "新增资产") : null,
+      A.canOperate("assets") ? h("button", { class: "btn btn-ghost", onclick: () => importAssetsModal(A) }, "批量导入") : null,
+      A.canOperate("assets") ? h("button", { class: "btn btn-primary", onclick: () => assetForm(A) }, "新增资产") : null,
     ];
     const toolbar = filterBar(A, [
       h("input", { class: "input search", placeholder: "搜索设备 / 资产编号 / 房间", value: ui.q, onchange: (e) => { ui.q = e.target.value.trim(); A.render(); } }),
@@ -444,8 +450,8 @@
           { title: "责任人", render: (x) => x.owner_name || "—", width: "100px" },
           { title: "", render: (x) => { const asset = st.assets.find((a) => a.id === x.asset_id); return h("div", { class: "flex" },
             h("button", { class: "btn btn-sm btn-ghost", onclick: () => assetDetail(A, asset || x) }, "详情"),
-            A.isAdmin() && asset ? h("button", { class: "btn btn-sm btn-ghost", onclick: () => editAsset(A, asset) }, "编辑") : null,
-            A.isAdmin() && asset ? h("button", { class: "btn btn-sm btn-danger", onclick: () => deleteAsset(A, asset) }, "删除") : null); }, width: "180px" },
+            A.canOperate("assets") && asset ? h("button", { class: "btn btn-sm btn-ghost", onclick: () => editAsset(A, asset) }, "编辑") : null,
+            A.canOperate("assets") && asset ? h("button", { class: "btn btn-sm btn-danger", onclick: () => deleteAsset(A, asset) }, "删除") : null); }, width: "180px" },
         ], rows, { empty: "该筛选条件下暂无房间设备" }),
         h("div", { class: "table-foot" }, h("span", {}, `显示 ${rows.length} 条 · 每行 = 一个房间的一种设备`), h("span", { class: "pager" }, h("button", { class: "on" }, "1")))));
   };
@@ -482,8 +488,8 @@
         ], dists, { empty: "暂无房间分布" }),
         A.alert("借出会预占该房间数量；审批通过后扣减对应房间 qty，整借整还不支持部分归还。", "info")),
       [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "关闭"),
-       A.isAdmin() ? h("button", { class: "btn btn-primary", onclick: () => { A.closeModal(); editAsset(A, r); } }, "编辑资产") : null,
-       A.isAdmin() ? h("button", { class: "btn btn-danger", onclick: () => { A.closeModal(); deleteAsset(A, r); } }, "删除资产") : null]);
+       A.canOperate("assets") ? h("button", { class: "btn btn-primary", onclick: () => { A.closeModal(); editAsset(A, r); } }, "编辑资产") : null,
+       A.canOperate("assets") ? h("button", { class: "btn btn-danger", onclick: () => { A.closeModal(); deleteAsset(A, r); } }, "删除资产") : null]);
   }
 
   function assetForm(A, presetRoomId) {
@@ -605,7 +611,7 @@
   }
 
   function deleteAsset(A, r) {
-    confirm(A, `删除资产「${r.name}」？`, "删除后会从台账和房间分布中移除，操作会留痕。有借出记录的资产不能删除。", async () => {
+    confirm(A, `删除资产「${r.name}」？`, "删除后会从台账和房间分布中移除，操作会留痕。已归还/已驳回的借出历史会自动清理；仍有未归还或审批中的借出时不能删除。", async () => {
       try {
         if (A.demo) {
           A.store.assets = A.store.assets.filter((x) => x.id !== r.id);
@@ -729,8 +735,8 @@
     const totalQty = st.rooms.reduce((s, x) => s + Number(x.total_qty || 0), 0);
     const totalVal = st.rooms.reduce((s, x) => s + Number(x.total_value || 0), 0);
     const actions = [
-      A.isAdmin() ? h("button", { class: "btn btn-ghost", onclick: () => roomForm(A) }, "新增房间") : null,
-      A.isAdmin() ? h("button", { class: "btn btn-ghost", onclick: () => transferForm(A) }, "房间调拨") : null,
+      A.canOperate("rooms") ? h("button", { class: "btn btn-ghost", onclick: () => roomForm(A) }, "新增房间") : null,
+      A.canOperate("rooms") ? h("button", { class: "btn btn-ghost", onclick: () => transferForm(A) }, "房间调拨") : null,
       h("button", { class: "btn btn-ghost", onclick: () => exportRooms(A) }, "导出汇总"),
     ];
     return h("div", {},
@@ -781,9 +787,9 @@
         ], rows, { empty: "该房间暂无资产" }),
         h("div", { class: "flex", style: "justify-content:flex-end;font-weight:600" }, `合计：${num(rows.reduce((s, x) => s + Number(x.qty_here || 0), 0))} 件 · ${money(rows.reduce((s, x) => s + Number(x.qty_here || 0) * Number(x.unit_price || 0), 0))}`)),
       [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "关闭"),
-       A.isAdmin() ? h("button", { class: "btn btn-primary", onclick: () => { A.closeModal(); assetForm(A, r.id); } }, "新增资产") : null,
-       A.isAdmin() ? h("button", { class: "btn btn-ghost", onclick: () => { A.closeModal(); roomForm(A, r); } }, "编辑房间") : null,
-       A.isAdmin() ? h("button", { class: "btn btn-danger", onclick: () => { A.closeModal(); deleteRoom(A, r); } }, "删除房间") : null]);
+       A.canOperate("rooms") ? h("button", { class: "btn btn-primary", onclick: () => { A.closeModal(); assetForm(A, r.id); } }, "新增资产") : null,
+       A.canOperate("rooms") ? h("button", { class: "btn btn-ghost", onclick: () => { A.closeModal(); roomForm(A, r); } }, "编辑房间") : null,
+       A.canOperate("rooms") ? h("button", { class: "btn btn-danger", onclick: () => { A.closeModal(); deleteRoom(A, r); } }, "删除房间") : null]);
   }
 
   function deleteRoom(A, r) {
@@ -876,7 +882,7 @@
     A.ui.loans = A.ui.loans || { status: "" };
     const status = A.ui.loans.status;
     const rows = st.loans.filter((x) => !status || x.status === status);
-    const actions = [h("button", { class: "btn btn-ghost", onclick: () => loanForm(A) }, "发起借出"),
+    const actions = [A.canOperate("loans") ? h("button", { class: "btn btn-ghost", onclick: () => loanForm(A) }, "发起借出") : null,
       h("button", { class: "btn btn-ghost", onclick: () => exportLoans(A, rows) }, "导出")];
     return h("div", {},
       page("借出与归还", "提交预占 → 审批扣减 → 整借整还；管理员可指定每一步审批人", actions),
@@ -1126,7 +1132,7 @@
       { key: "pending_confirm", label: "待确认" },
       { key: "closed", label: "已关闭", statuses: ["closed", "rejected", "on_hold"] },
     ];
-    const actions = [h("button", { class: "btn btn-primary", onclick: () => repairForm(A) }, "新建报修"),
+    const actions = [A.canOperate("repairs") ? h("button", { class: "btn btn-primary", onclick: () => repairForm(A) }, "新建报修") : null,
       h("button", { class: "btn btn-ghost", onclick: () => exportRepairs(A) }, "导出")];
     return h("div", {},
       page("报修工单", "提交 → 受理 → 派单/维修 → 完成确认 → 关闭；普通 72h / 紧急 24h SLA", actions),
@@ -1154,11 +1160,11 @@
       ...(x.status === "closed" ? [{ at: x.sla_due_at, text: "报修人确认关闭", by: x.reporter_name }] : []),
     ];
     const adminActions = [];
-    if (x.status === "submitted" && A.isAdmin()) adminActions.push(h("button", { class: "btn btn-primary btn-sm", onclick: () => repairMove(A, x, "accepted", "受理") }, "受理"));
-    if (["accepted", "assigned"].includes(x.status) && A.isAdmin()) adminActions.push(h("button", { class: "btn btn-ghost btn-sm", onclick: () => repairMove(A, x, "repairing", "开始维修") }, "开始维修"));
+    if (x.status === "submitted" && A.canOperate("repairs")) adminActions.push(h("button", { class: "btn btn-primary btn-sm", onclick: () => repairMove(A, x, "accepted", "受理") }, "受理"));
+    if (["accepted", "assigned"].includes(x.status) && A.canOperate("repairs")) adminActions.push(h("button", { class: "btn btn-ghost btn-sm", onclick: () => repairMove(A, x, "repairing", "开始维修") }, "开始维修"));
     if (x.status === "repairing") adminActions.push(h("button", { class: "btn btn-primary btn-sm", onclick: () => repairMove(A, x, "pending_confirm", "完成待确认") }, "提交完成"));
-    if (x.status === "pending_confirm" && !A.isAdmin()) adminActions.push(h("button", { class: "btn btn-primary btn-sm", onclick: () => repairMove(A, x, "closed", "确认关闭") }, "确认并评价"));
-    if (!["closed", "rejected"].includes(x.status) && A.isAdmin()) adminActions.push(h("button", { class: "btn btn-ghost btn-sm", onclick: () => repairMove(A, x, "on_hold", "挂起") }, "挂起"));
+    if (x.status === "pending_confirm" && A.canOperate("repairs")) adminActions.push(h("button", { class: "btn btn-primary btn-sm", onclick: () => repairMove(A, x, "closed", "确认关闭") }, "确认并评价"));
+    if (!["closed", "rejected"].includes(x.status) && A.canOperate("repairs")) adminActions.push(h("button", { class: "btn btn-ghost btn-sm", onclick: () => repairMove(A, x, "on_hold", "挂起") }, "挂起"));
     openDetail(A, `报修 ${x.repair_no}`,
       h("div", { class: "stack" },
         detailGrid([["报修物品", x.item_name], ["资产编号", x.asset_code || "未关联"], ["所在房间", x.room_name], ["报修人", x.reporter_name], ["联系电话", x.phone || "138****0001"], ["故障类型", x.fault_type], ["紧急程度", b(x.urgency)], ["SLA 截止", fmtDateTime(x.sla_due_at)], ["维修负责人", x.assignee_name || "未指定"], ["维修费用", x.cost == null ? "未记录" : money(x.cost)], ["状态", b(x.status)], ["满意度", x.satisfaction ? `${x.satisfaction} / 5` : "待评价"]]),
@@ -1246,13 +1252,13 @@
       h("tbody", {}, periods.map((p) => h("tr", {},
         h("td", { class: "period" }, h("b", { style: "display:block;font-size:11px" }, p.label), h("span", { style: "font-size:10px" }, p.time)),
         days.map((d, i) => {
-          const items = visible.filter((s) => Number(s.weekday) === i + 1 && s.period === p.key);
+          const items = visible.filter((s) => Number(s.weekday) === i + 1 && schedulePeriodKey(s) === p.key);
           return h("td", {}, items.map((s) => {
             const linked = scopeChanges.find((c) => c.schedule_id === s.id);
             return h("div", { class: "slot " + (s.status === "conflict" ? "conflict" : (s.is_override || linked) ? "override" : "") },
             (s.is_override || linked) ? h("span", { class: "slot-tag" }, "调窜") : null,
             h("b", {}, s.course_name),
-            h("span", {}, `${s.teacher_name || ""} · ${s.room_text || s.room_name || ""}`),
+            h("span", {}, `${s.teacher_name || st.users.find((u) => u.id === s.teacher_id)?.full_name || "未指定教师"} · ${s.room_text || s.room_name || ""}`),
             h("span", {}, s.class_name || st.classes.find((c) => c.id === s.class_id)?.name || ""),
             h("span", { class: "small", style: "opacity:.65" }, scheduleWeekText(s)),
             linked ? h("span", { class: "small", style: "color:var(--brand)" }, `→ ${fmtDate(linked.target_date).slice(5)} ${String(linked.target_start).slice(0,5)}`) : null);
@@ -1263,8 +1269,8 @@
 
     return h("div", {},
       page("课表", "学期隔离；调窜课审批期间按“班级 + 教师”冻结", [
-        A.isAdmin() ? h("button", { class: "btn btn-ghost", onclick: () => downloadCsv("课表导入模板.csv", ["学期", "周次", "星期", "节次", "开始时间", "结束时间", "班级", "课程", "教师工号", "教室"], []) }, "下载模板") : null,
-        A.isAdmin() ? h("button", { class: "btn btn-ghost", onclick: () => importSchedule(A) }, "导入课表") : null,
+        A.canOperate("schedule") ? h("button", { class: "btn btn-ghost", onclick: () => downloadCsv("课表导入模板.csv", ["学期", "周次", "星期", "节次", "开始时间", "结束时间", "班级", "课程", "教师工号", "教室"], []) }, "下载模板") : null,
+        A.canOperate("schedule") ? h("button", { class: "btn btn-ghost", onclick: () => importSchedule(A) }, "导入课表") : null,
         A.isStudent() ? null : h("button", { class: "btn btn-ghost", onclick: () => exportSchedule(A) }, "导出"),
       ]),
       freeze.length ? A.alert(`冻结提醒：${freeze.map((x) => `${x.class_name} / ${x.teacher_name}`).join("；")} 存在待审批调窜课，冻结期内导入与冲突特批均需管理员确认，且不得绕过冻结。`, "warn") : null,
@@ -1304,7 +1310,7 @@
       A.isStudent() ? null : h("div", { class: "grid grid-2 mt-16" },
         card("冲突待处理", conflicts.length ? h("div", { class: "stack" }, conflicts.map((c) => h("div", { class: "flex-between", style: "padding:10px 0;border-bottom:1px dashed var(--line)" },
           h("div", {}, h("b", {}, `${c.type} · ${c.status === "blocked" ? "被冻结拦截" : "待管理员放行"}`), h("div", { class: "small muted" }, c.detail)),
-          A.isAdmin() && c.status === "pending" ? h("button", { class: "btn btn-sm btn-primary", onclick: () => approveConflict(A, c) }, "特批放行") : b(c.status)))) : A.empty("暂无冲突"), {
+          A.canOperate("schedule") && c.status === "pending" ? h("button", { class: "btn btn-sm btn-primary", onclick: () => approveConflict(A, c) }, "特批放行") : b(c.status)))) : A.empty("暂无冲突"), {
           sub: "冲突行进队列，放行后才写正式课表",
         }),
         card("学期与冻结规则", h("div", { class: "stack small" },
@@ -1401,7 +1407,108 @@
     return { rows, errors };
   }
 
+  // 周课表格：同一星期单元格里可能有多门课（不同周次/节次），
+  // 按单元格内的“周次”标记切成多个课表条目，而不是把整格当成一门课。
+  function parseScheduleGrid(A, matrix, defaultTeacherId) {
+    const rows = [], errors = [];
+    const weekdayNo = (v) => {
+      const t = String(v || "").trim();
+      const m = t.match(/星期([一二三四五六日天])|周([一二三四五六日天])/);
+      if (!m) return NaN;
+      const ch = m[1] || m[2];
+      return ch === "天" ? 7 : "一二三四五六日".indexOf(ch) + 1;
+    };
+    let headerIdx = -1, dayCols = {};
+    for (let i = 0; i < Math.min(matrix.length, 12); i++) {
+      const cols = {};
+      matrix[i].forEach((cell, j) => { const n = weekdayNo(cell); if (n) cols[n] = j; });
+      if (Object.keys(cols).length >= 2) { headerIdx = i; dayCols = cols; break; }
+    }
+    if (headerIdx < 0) return { rows: [], errors: [{ row_no: 0, error: "未识别到星期列，请使用“星期一…”表头，或改用 CSV 模板" }] };
+    const firstDayCol = Math.min(...Object.values(dayCols));
+    const periodTimes = { "1-2": ["08:00", "09:40"], "3-4": ["10:00", "11:40"], "5-6": ["13:30", "15:10"], "7-8": ["15:30", "17:10"], "9-10": ["18:00", "19:40"] };
+    const parseW = (v) => {
+      const t = String(v || "").replace(/第|周|／|\//g, "").trim();
+      if (!t) return null;
+      const out = [];
+      t.split(/[,，、;；]/).forEach((part) => {
+        const m = part.match(/^([0-9]+)\s*[-~至]\s*([0-9]+)$/);
+        if (m) { const a = Number(m[1]), b = Number(m[2]); if (a >= 1 && b <= 20 && b >= a) out.push([a, b]); return; }
+        const n = Number(part);
+        if (Number.isInteger(n) && n >= 1 && n <= 20) out.push([n, n]);
+      });
+      return out.length ? out : null;
+    };
+    const teacherText = (block) => {
+      const m = block.match(/(?:任课教师|授课教师|教师)\s*[:：]?\s*([^\s\[\]（）()]+)/);
+      return m ? m[1] : "";
+    };
+    matrix.slice(headerIdx + 1).forEach((r, idx) => {
+      const rowNo = headerIdx + idx + 2;
+      const label = r.slice(0, firstDayCol).map((x) => String(x || "")).join(" ");
+      const rowPeriodMatch = label.match(/(\d+)\s*[-~至]\s*(\d+)\s*节/);
+      const rowPeriod = rowPeriodMatch ? `${rowPeriodMatch[1]}-${rowPeriodMatch[2]}` : "";
+      const rowStart = (label.match(/(\d{1,2}):(\d{2})/) || [])[0] || "";
+      Object.keys(dayCols).forEach((key) => {
+        const wd = Number(key);
+        const cell = String(r[dayCols[key]] || "").replace(/\r/g, "").trim();
+        if (!cell) return;
+        // 以 [4-18周] / [16-18周] 这类标记为切点，每段是一段完整课程。
+        const marks = [...cell.matchAll(/\[\s*[0-9]+(?:\s*[-~至]\s*[0-9]+)?(?:\s*[,，、]\s*[0-9]+(?:\s*[-~至]\s*[0-9]+)?)*\s*周\s*\]/g)];
+        const blocks = [];
+        if (marks.length) {
+          let from = 0;
+          for (const m of marks) { blocks.push(cell.slice(from, m.index + m[0].length)); from = m.index + m[0].length; }
+          const tail = cell.slice(from).trim();
+          if (tail) {
+            // “[16-18周][5-6节]”切在周次标记后，剩下的节次标记要补回上一段。
+            if (blocks.length && /^[\[\]\d\s\-~至节]+$/.test(tail)) blocks[blocks.length - 1] += tail;
+            else blocks.push(tail);
+          }
+        } else {
+          blocks.push(...cell.split(/\n\s*\n+/).filter(Boolean));
+        }
+        blocks.filter(Boolean).forEach((block) => {
+          const lines = block.split(/\n/).map((x) => x.trim()).filter(Boolean);
+          if (!lines.length) return;
+          const weekMatch = block.match(/\[?\s*([0-9]+(?:\s*[-~至]\s*[0-9]+)?(?:\s*[,，、]\s*[0-9]+(?:\s*[-~至]\s*[0-9]+)?)*)\s*周\s*\]?/);
+          const we = parseW(weekMatch?.[1] || "");
+          if (!we) { errors.push({ row_no: rowNo, error: `未识别周次：${lines.join(" / ")}` }); return; }
+          const pMatch = block.match(/\[?\s*(\d+)\s*[-~至]\s*(\d+)\s*节\s*\]?/);
+          const period = pMatch ? `${pMatch[1]}-${pMatch[2]}` : (rowPeriod || "");
+          const times = periodTimes[period] || (() => {
+            const t = rowStart; if (!t) return null;
+            const h = Number(t.slice(0, 2)), mi = Number(t.slice(3, 5));
+            return [t, `${String(h + 2).padStart(2, "0")}:${String(mi).padStart(2, "0")}`];
+          })();
+          if (!period || !times) { errors.push({ row_no: rowNo, error: `未识别节次：${lines.join(" / ")}` }); return; }
+          const cls = A.store.classes.slice().sort((a, b) => String(b.name).length - String(a.name).length).find((c) => block.includes(c.name));
+          if (!cls) { errors.push({ row_no: rowNo, error: `班级不存在：${lines.join(" / ")}` }); return; }
+          const roomLine = lines.find((l) => /(教学楼|实训楼|实验楼|实训室|实验室|机房|体育馆|教室|会议室|报告厅|基地|车间)/.test(l));
+          const room = roomLine ? roomLine.replace(/\[[^\]]*\]/g, "").trim() : "";
+          const isMeta = (l) => /[\[（(]?\s*\d+\s*人\s*[\]）)]?/.test(l)
+            || /[\[\s]*\d+\s*[-~至]\s*\d+\s*周/.test(l)
+            || /[\[\s]*\d+\s*[-~至]\s*\d+\s*节/.test(l);
+          const course = lines.find((l) => !isMeta(l) && !/(教学楼|实训楼|实验楼|实训室|实验室|机房|体育馆|教室|会议室|报告厅)/.test(l) && !/(任课教师|授课教师|教师)/.test(l) && !/^\[(理论|实践|实验|实训)\]$/.test(l)) || "";
+          if (!course) { errors.push({ row_no: rowNo, error: `未识别课程：${lines.join(" / ")}` }); return; }
+          const tName = teacherText(block);
+          const teacher = A.store.users.find((u) => u.login_no === tName) || A.store.users.find((u) => u.full_name === tName);
+          const teacherId = teacher?.id || defaultTeacherId || null;
+          if (tName && !teacher) { errors.push({ row_no: rowNo, error: `教师不存在：${tName}` }); return; }
+          we.forEach(([ws, wEnd]) => rows.push({
+            class_id: cls.id, teacher_id: teacherId, course_name: course, room_text: room,
+            weekday: wd, start_time: times[0], end_time: times[1], weeks_start: ws, weeks_end: wEnd,
+          }));
+        });
+      });
+    });
+    return { rows, errors };
+  }
+
   function importSchedule(A) {
+    let gridMatrix = null;
+    const defaultTeacher = h("select", { class: "select", id: "schedule-default-teacher" },
+      selectOptions(A.store.users.filter((u) => u.role === "teacher").map((u) => ({ value: u.id, label: `${u.full_name} · ${u.login_no}` })), "", "未指定教师（可后补）"));
     const textarea = h("textarea", { class: "textarea", id: "schedule-import", placeholder: "学期,周次,星期,节次,开始时间,结束时间,班级,课程,教师工号,教室\n2026-2027-1,1-18,1,1-2,08:00,09:40,2025级护理1班,基础护理学,T2026001,A101" });
     const file = h("input", { type: "file", accept: ".csv,.xlsx,.xls,text/csv", class: "hidden", onchange: async (e) => {
       const f = e.target.files && e.target.files[0]; if (!f) return;
@@ -1410,23 +1517,36 @@
           const mod = await import("https://cdn.jsdelivr.net/npm/xlsx@0.18.5/+esm");
           const XLSX = mod.default || mod;
           const wb = XLSX.read(await f.arrayBuffer(), { type: "array" });
-          textarea.value = XLSX.utils.sheet_to_csv(wb.Sheets[wb.SheetNames[0]]);
-          toast("已读取 Excel 第一个工作表，请核对后导入", "ok");
+          const sheet = wb.Sheets[wb.SheetNames[0]];
+          gridMatrix = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: false, defval: "" });
+          textarea.__gridMatrix = gridMatrix;
+          const isGrid = gridMatrix.some((row) => row.some((cell) => /星期[一二三四五六日天]|周[一二三四五六日天]/.test(String(cell || ""))));
+          if (isGrid) {
+            textarea.value = "（已读取 Excel 周课表格：同一格内可有多门课，点击“开始导入”自动拆分）";
+            toast("已识别为周课表格，同一单元格多门课会分开导入", "ok");
+          } else {
+            gridMatrix = null; textarea.__gridMatrix = null;
+            textarea.value = XLSX.utils.sheet_to_csv(sheet);
+            toast("已读取 Excel 第一个工作表，请核对后导入", "ok");
+          }
         } catch (err) { toast("Excel 解析失败，请另存为 CSV 后导入", "err"); }
       } else {
+        gridMatrix = null; textarea.__gridMatrix = null;
         textarea.value = await f.text();
       }
     } });
     A.modal({
       title: "导入课表（带周次）", width: "760px",
       body: h("div", { class: "stack" },
-        A.alert("周次支持 1-20、3-8、1,3,5 等写法，一学期最多 20 周；非连续周次会自动拆成多条课表。系统按“同学期 + 同星期 + 时间重叠 + 周次重叠”检查班级、教师、教室冲突。", "info"),
+        A.alert("支持两种格式：①CSV 模板一行一门课；②Excel 周课表格（星期一…星期日为列），同一格内“[4-18周][1-2节]”和“[16-18周][5-6节]”会拆成两条。周次最多 20 周；系统按“同学期 + 同星期 + 时间重叠 + 周次重叠”检查班级、教师、教室冲突。", "info"),
         h("div", { class: "flex" }, h("button", { class: "btn btn-ghost", onclick: () => downloadCsv("课表导入模板.csv", ["学期", "周次", "星期", "节次", "开始时间", "结束时间", "班级", "课程", "教师工号", "教室"], []) }, "下载模板"),
           h("label", { class: "btn btn-ghost" }, "选择 Excel / CSV", file)),
+        field("周课表格未写教师时，统一指定（可留空，之后补）", defaultTeacher),
         textarea),
       footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "取消"),
         h("button", { class: "btn btn-primary", onclick: async () => {
-          const parsed = parseScheduleRows(A, textarea.value);
+          const matrix = textarea.__gridMatrix || gridMatrix;
+          const parsed = matrix ? parseScheduleGrid(A, matrix, defaultTeacher.value) : parseScheduleRows(A, textarea.value);
           if (!parsed.rows.length) return toast(parsed.errors[0]?.error || "没有可导入的有效行", "err");
           try {
             if (A.demo) {
@@ -1435,7 +1555,14 @@
                 const teacher = A.store.users.find((u) => u.id === r.teacher_id);
                 A.store.schedules.push({ id: "sch-" + Date.now() + i, ...r, class_name: cls?.name, teacher_name: teacher?.full_name, semester_id: A.currentSemesterId });
               });
-              A.closeModal(); A.render(); return toast(`已导入 ${parsed.rows.length} 条课表；${parsed.errors.length} 条失败`, "ok");
+              A.closeModal(); A.render();
+              if (parsed.errors.length) {
+                A.modal({ title: "课表导入完成", width: "640px",
+                  body: h("div", { class: "stack" }, A.alert(`成功 ${parsed.rows.length} 条，失败 ${parsed.errors.length} 条。`, "warn"),
+                    table([{ title: "行号", key: "row_no" }, { title: "原因", key: "error" }], parsed.errors)),
+                  footer: [h("button", { class: "btn btn-primary", onclick: () => A.closeModal() }, "知道了")] });
+              } else toast(`已导入 ${parsed.rows.length} 条课表`, "ok");
+              return;
             }
             const res = await A.invoke("schedule-import", { semester_id: A.currentSemesterId, file_name: file.files?.[0]?.name || "课表导入", rows: parsed.rows });
             await A.hydrate(); A.closeModal(); A.render();
@@ -1452,7 +1579,7 @@
   function exportSchedule(A) {
     const rows = A.store.schedules;
     downloadCsv("课表.csv", ["学期", "周次", "星期", "节次", "开始", "结束", "班级", "课程", "教师", "教室"],
-      rows.map((s) => [A.currentSemesterName, `${s.weeks_start || 1}-${s.weeks_end || 20}`, s.weekday, s.period, s.start_time, s.end_time, A.store.classes.find((c) => c.id === s.class_id)?.name || "", s.course_name, s.teacher_name, s.room_text]));
+      rows.map((s) => [A.currentSemesterName, `${s.weeks_start || 1}-${s.weeks_end || 20}`, s.weekday, schedulePeriodKey(s), s.start_time, s.end_time, A.store.classes.find((c) => c.id === s.class_id)?.name || "", s.course_name, s.teacher_name, s.room_text]));
     A.demoLog("导出", "课表", `${rows.length} 行`);
     toast("已导出课表", "ok");
   }
@@ -1465,7 +1592,7 @@
     const pending = st.changes.filter((x) => ["pending_academic", "pending_admin"].includes(x.status));
     return h("div", {},
       page("调窜课", "教师实时申请；教务 → 管理员两级审批；提交即冻结", [
-        A.profile.role === "teacher" ? h("button", { class: "btn btn-primary", onclick: () => changeForm(A) }, "申请调窜课") : null,
+        A.isTeacher() && A.canOperate("changes") ? h("button", { class: "btn btn-primary", onclick: () => changeForm(A) }, "申请调窜课") : null,
         h("button", { class: "btn btn-ghost", onclick: () => exportChanges(A, rows) }, "导出"),
       ]),
       pending.length ? A.alert(`当前冻结 ${pending.length} 组：${pending.map((x) => `${x.class_name} / ${x.teacher_name}`).join("；")}。冻结期间课表导入需管理员确认，冲突放行不得绕过冻结。`, "warn") : null,
@@ -1488,7 +1615,7 @@
           { title: "状态", render: (x) => b(x.status) },
           { title: "", render: (x) => h("div", { class: "flex" },
             h("button", { class: "btn btn-sm btn-ghost", onclick: () => changeDetail(A, x) }, "详情"),
-            x.status === "pending_academic" && A.isAcademic() ? h("button", { class: "btn btn-sm btn-primary", onclick: () => reviewChange(A, x, "academic") }, "教务通过") : null,
+            x.status === "pending_academic" && A.isAcademic() && A.canOperate("changes") ? h("button", { class: "btn btn-sm btn-primary", onclick: () => reviewChange(A, x, "academic") }, "教务通过") : null,
             x.status === "pending_admin" && A.isAdmin() ? h("button", { class: "btn btn-sm btn-primary", onclick: () => reviewChange(A, x, "admin") }, "终审通过") : null,
             ["pending_academic", "pending_admin"].includes(x.status) && A.isAdmin() ? h("button", { class: "btn btn-sm btn-danger", onclick: () => rejectChange(A, x) }, "驳回") : null), width: "190px" },
         ], rows, { empty: "没有调窜课申请" })));
@@ -1540,7 +1667,7 @@
     const scheduleSel = h("select", { class: "select" }, selectOptions(candidates.map((s) => {
       const c = A.store.classes.find((x) => x.id === s.class_id);
       const t = A.store.users.find((x) => x.id === s.teacher_id);
-      return { value: s.id, label: `${s.course_name} · ${c?.name || "—"} · ${s.weekday ? "周" + "一二三四五六日"[s.weekday - 1] : ""}${s.period || ""} · ${scheduleWeekText(s)} · ${t?.full_name || s.teacher_name || ""}` };
+      return { value: s.id, label: `${s.course_name} · ${c?.name || "—"} · ${s.weekday ? "周" + "一二三四五六日"[s.weekday - 1] : ""}${schedulePeriodKey(s) || ""} · ${scheduleWeekText(s)} · ${t?.full_name || s.teacher_name || ""}` };
     }), "", "选择具体课表条目"));
     const cls = h("select", { class: "select" }, selectOptions(A.store.classes.map((c) => ({ value: c.id, label: c.name })), "", "选择班级"));
     const course = h("input", { class: "input", placeholder: "课程名称" });
@@ -1557,7 +1684,7 @@
       original.value = nextScheduleDate(A, s);
       start.value = String(s.start_time || "").slice(0, 5) || "10:00";
       end.value = String(s.end_time || "").slice(0, 5) || "11:40";
-      info.textContent = `已关联课表：${s.course_name} · 周${"一二三四五六日"[s.weekday - 1] || ""} ${s.period || ""} · ${scheduleWeekText(s)}；原上课日期建议 ${original.value}`;
+      info.textContent = `已关联课表：${s.course_name} · 周${"一二三四五六日"[s.weekday - 1] || ""} ${schedulePeriodKey(s) || ""} · ${scheduleWeekText(s)}；原上课日期建议 ${original.value}`;
     };
     scheduleSel.addEventListener("change", syncSchedule);
     const courses = [...new Set(A.store.schedules.map((s) => s.course_name))];
@@ -1675,11 +1802,11 @@
     const anomalies = summary.late + summary.early + summary.absent + summary.excused;
     const attended = summary.present + summary.late + summary.early;
     const pct = roster.length ? Math.round(attended / roster.length * 100) : 0;
-    const canUpload = A.isTeacher() || A.isAcademic() || (A.isStudent() && (st.grants || []).some((g) => g.student_id === A.profile.id && g.class_id === ui.class));
+    const canUpload = A.canOperate("attendance");
     if (!A.demo) A.loadAttendanceSessions();
     return h("div", {},
       page("出勤记录", "每节课保存为一条场次，学生明细永久留存；导出读取全部历史", [
-        canUpload ? h("button", { class: "btn btn-ghost", onclick: () => grantModal(A) }, A.isAdmin() ? "上传白名单" : "查看授权") : null,
+        A.isAdmin() ? h("button", { class: "btn btn-ghost", onclick: () => grantModal(A) }, "上传白名单") : null,
         h("button", { class: "btn btn-ghost", onclick: () => exportAttendanceAll(A) }, "导出全部历史"),
         canUpload ? h("button", { class: "btn btn-ghost", disabled: !roster.length, onclick: () => saveAllPresent(A, roster) }, "全部出勤并保存") : null,
         canUpload ? h("button", { class: "btn btn-primary", disabled: !roster.length, onclick: () => saveAttendance(A, roster) }, "保存本节课") : null,
@@ -1731,7 +1858,7 @@
           { title: "保存时间", render: (r) => fmtDateTime(r.updated_at || r.first_recorded_at) },
           { title: "", render: (r) => h("div", { class: "flex" },
             h("button", { class: "btn btn-sm btn-ghost", onclick: () => viewAttendanceSession(A, r) }, "查看"),
-            A.isAdmin() && !A.demo ? h("button", { class: "btn btn-sm btn-danger", onclick: () => deleteAttendanceSession(A, r) }, "删除") : null) },
+            A.canOperate("attendance") && !A.demo ? h("button", { class: "btn btn-sm btn-danger", onclick: () => deleteAttendanceSession(A, r) }, "删除") : null) },
         ], A.demo ? [{
           id: "demo-att", class_name: "2025级护理1班", course_name: "基础护理学", period: "1-2节",
           attend_date: "2026-12-02", total_count: 42, attendance_rate: 0.93, absent_count: 2,
@@ -1951,19 +2078,22 @@
     const st = A.store;
     const allLeaves = st.leaves || [];
     A.ui.leave = A.ui.leave || { status: "" };
+    // 学生只看本人；辅导员只看自己负责班级并可审批；管理员全部可审批；
+    // 教师、教务可以查看，但不出现审批按钮。
     const scoped = A.isStudent()
       ? allLeaves.filter((x) => x.student_id === A.profile.id || x.student_name === A.profile.full_name)
-      : allLeaves;
+      : (A.isCounselor()
+        ? allLeaves.filter((x) => st.classes.find((c) => c.id === x.class_id)?.counselor_id === A.profile.id)
+        : allLeaves);
     const rows = scoped.filter((x) => !A.ui.leave.status || x.status === A.ui.leave.status);
     const canReview = (x) => {
-      if (A.isAdmin() || A.isAcademic()) return true;
-      const cls = st.classes.find((c) => c.id === x.class_id);
-      if (A.isCounselor()) return cls?.counselor_id === A.profile.id;
-      if (A.isTeacher()) return cls?.head_teacher_id === A.profile.id;
-      return false;
+      if (!A.canOperate("leave")) return false;
+      if (A.isAdmin()) return true;
+      if (!A.isCounselor()) return false;
+      return st.classes.find((c) => c.id === x.class_id)?.counselor_id === A.profile.id;
     };
     return h("div", {},
-      page(A.isStudent() ? "我的请假" : "请假审批", A.isCounselor() ? "审批本班学生请假；通过后只把有效日期与节次内的出勤记为“准假”" : "审批通过后只联动请假日期与节次内的出勤；学生上传不能替代审批", [
+      page(A.isStudent() ? "我的请假" : "请假记录", A.isStudent() ? "提交后等待辅导员或管理员审批；只能查看本人记录" : (A.isCounselor() ? "审批本班学生请假；通过后只把有效日期与节次内的出勤记为“准假”" : "只读查看；审批仅由辅导员和管理员办理"), [
         A.isStudent() && A.can("leave") ? h("button", { class: "btn btn-primary", onclick: () => leaveForm(A) }, "提交请假") : null,
         A.can("attendance") ? h("button", { class: "btn btn-ghost", onclick: () => A.go("attendance") }, "出勤记录") : null,
       ]),
@@ -2057,7 +2187,7 @@
     };
     return h("div", {},
       page("工作任务", "管理员分配、教师回填状态；临近截止与逾期站内信提醒", [
-        A.isAdmin() ? h("button", { class: "btn btn-primary", onclick: () => taskForm(A) }, "分配任务") : null,
+        A.canOperate("tasks") ? h("button", { class: "btn btn-primary", onclick: () => taskForm(A) }, "分配任务") : null,
         h("button", { class: "btn btn-ghost", onclick: () => exportTasks(A, visible) }, "导出"),
       ]),
       h("div", { class: "grid grid-4" },
@@ -2253,33 +2383,30 @@
       ["notifications", "通知中心"],
     ];
     const ROLES = [["teacher", "教师"], ["counselor", "辅导员"], ["academic", "教务"], ["student", "学生"]];
-    const stored = A.site?.role_permissions || {};
-    const boxes = {};
-    const selected = {};
-    for (const [role] of ROLES) {
-      selected[role] = Array.isArray(stored[role]) ? stored[role].slice() : A.pageDefaults(role);
-      boxes[role] = {};
-    }
+    const levels = [["", "不可见"], ["view", "查看"], ["operate", "操作"]];
+    const current = {};
+    for (const [role] of ROLES) current[role] = A.rolePermissionMap(role);
     const rows = PAGES.map(([key, label]) => {
       const r = { key, label };
       for (const [role] of ROLES) {
-        r[role] = h("input", {
-          type: "checkbox",
-          checked: selected[role].includes(key),
-          onchange: (e) => {
-            const on = e.target.checked;
-            selected[role] = selected[role].filter((x) => x !== key);
-            if (on) selected[role].push(key);
-          },
-        });
-        boxes[role][key] = r[role];
+        r[role] = h("select", {
+          class: "select", style: "width:100px;padding:4px 6px;font-size:12px",
+          onchange: (e) => { current[role][key] = e.target.value; },
+        }, levels.map(([value, text]) => h("option", { value, selected: (current[role][key] || "") === value }, text)));
       }
       return r;
     });
     const save = h("button", { class: "btn btn-primary" }, "保存权限");
     save.addEventListener("click", async () => {
       const role_permissions = {};
-      for (const [role] of ROLES) role_permissions[role] = PAGES.filter(([key]) => boxes[role][key].checked).map(([key]) => key);
+      for (const [role] of ROLES) {
+        const one = {};
+        for (const [key] of PAGES) {
+          const level = current[role][key];
+          if (level === "view" || level === "operate") one[key] = level;
+        }
+        role_permissions[role] = one;
+      }
       save.disabled = true;
       save.textContent = "保存中…";
       try {
@@ -2292,7 +2419,7 @@
         }
         A.closeModal();
         A.render();
-        A.toast("角色权限已保存，相关人员刷新后生效", "ok");
+        A.toast("功能权限已保存，相关人员刷新后生效", "ok");
       } catch (e) {
         save.disabled = false;
         save.textContent = "保存权限";
@@ -2300,16 +2427,13 @@
       }
     });
     A.modal({
-      title: "角色权限分配", width: "760px",
+      title: "功能权限分配", width: "980px",
       body: h("div", { class: "stack" },
-        A.alert("管理员固定拥有全部页面。教师、辅导员、教务、学生的页面访问权限由管理员在这里勾选；保存后对应账号刷新页面生效。用户管理、系统设置始终仅管理员可用。", "info"),
+        A.alert("每个功能只有“查看 / 操作”两级：查看只能看数据，操作才能新增、编辑、审批、导入、删除；选“不可见”则不显示该功能。管理员固定拥有全部操作权。用户管理、系统设置仅管理员可用。", "info"),
         table([
-          { title: "页面", render: (x) => h("b", {}, x.label) },
-          { title: "管理员", render: () => h("span", { class: "badge" }, "全部") },
-          { title: "教师", render: (x) => x.teacher },
-          { title: "辅导员", render: (x) => x.counselor },
-          { title: "教务", render: (x) => x.academic },
-          { title: "学生", render: (x) => x.student },
+          { title: "功能", render: (x) => h("b", {}, x.label) },
+          { title: "管理员", render: () => h("span", { class: "badge brand" }, "全部操作") },
+          ...ROLES.map(([role, label]) => ({ title: label, render: (x) => x[role] })),
         ], rows)),
       footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "取消"), save],
     });

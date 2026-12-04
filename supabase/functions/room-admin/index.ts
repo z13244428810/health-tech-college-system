@@ -2,7 +2,7 @@
 // 房间合并/删除/调拨提交/调拨审批；所有规则在数据库函数内再次校验。
 
 import { handle, readJson, assert, ok, HttpError, clientIp } from "../_shared/http.ts";
-import { requireUser, assertActor } from "../_shared/auth.ts";
+import { requireUser, assertActor, assertModulePermission } from "../_shared/auth.ts";
 import { writeLog } from "../_shared/log.ts";
 
 interface Item {
@@ -12,7 +12,8 @@ interface Item {
 
 Deno.serve((req) =>
   handle(req, async (req, requestId) => {
-    const { profile, db } = await requireUser(req, ["admin", "academic", "teacher"]);
+    const { profile, db } = await requireUser(req);
+    await assertModulePermission(db, profile, "rooms", "operate");
     const body = await readJson<{
       actor_uid?: string;
       action?: string;

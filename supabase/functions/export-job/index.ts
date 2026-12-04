@@ -4,7 +4,7 @@
 
 import * as XLSX from "https://esm.sh/xlsx@0.18.5";
 import { handle, readJson, assert, ok, HttpError } from "../_shared/http.ts";
-import { requireUser, assertActor, serviceClient } from "../_shared/auth.ts";
+import { requireUser, assertActor, serviceClient, assertModulePermission } from "../_shared/auth.ts";
 import { toCsv, stamp } from "../_shared/sheets.ts";
 import type { SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
 import type { Profile } from "../_shared/auth.ts";
@@ -275,6 +275,13 @@ Deno.serve((req) =>
     assertActor(body.actor_uid, profile);
     assert(body.module, "缺少 module");
     assert(body.format === "csv" || body.format === "xlsx", "format 只能是 csv/xlsx");
+    const PAGE_OF: Record<string, string> = {
+      attendance: "attendance", asset: "assets", assets: "assets", room: "rooms", rooms: "rooms",
+      loan: "loans", loans: "loans", repair: "repairs", repairs: "repairs",
+      schedule: "schedule", leave: "leave", task: "tasks", tasks: "tasks",
+      stats: "stats", logs: "logs",
+    };
+    await assertModulePermission(db, profile, PAGE_OF[String(body.module)] || "stats", "view");
 
     const filters = body.filters ?? {};
     const asyncMode = filters.async === true;

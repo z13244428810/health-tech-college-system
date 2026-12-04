@@ -1,11 +1,12 @@
 // supabase/functions/asset-loan-step/index.ts
 // 管理员指定 / 改派 / 删除借出审批步骤；被指派人或管理员审批当前步骤。
 import { handle, readJson, assert, ok, HttpError } from "../_shared/http.ts";
-import { requireUser, assertActor } from "../_shared/auth.ts";
+import { requireUser, assertActor, assertModulePermission } from "../_shared/auth.ts";
 
 Deno.serve((req) =>
   handle(req, async (req, requestId) => {
-    const { profile, db } = await requireUser(req, ["admin", "academic", "teacher", "counselor", "student"]);
+    const { profile, db } = await requireUser(req);
+    await assertModulePermission(db, profile, "loans", "operate");
     const body = await readJson<{
       actor_uid?: string;
       action?: "add" | "assign" | "remove" | "decide";

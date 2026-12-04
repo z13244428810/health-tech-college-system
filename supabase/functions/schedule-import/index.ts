@@ -2,13 +2,14 @@
 // 课表导入：校验请求 → 调用 fn_schedule_import（事务内完成冲突检测、入队、写日志）。
 
 import { handle, readJson, assert, ok, HttpError } from "../_shared/http.ts";
-import { requireUser, assertActor } from "../_shared/auth.ts";
+import { requireUser, assertActor, assertModulePermission } from "../_shared/auth.ts";
 
 const MAX_ROWS = 2000;
 
 Deno.serve((req) =>
   handle(req, async (req, requestId) => {
-    const { profile, db } = await requireUser(req, ["admin", "academic"]);
+    const { profile, db } = await requireUser(req);
+    await assertModulePermission(db, profile, "schedule", "operate");
     const body = await readJson<{
       actor_uid?: string;
       semester_id?: string;

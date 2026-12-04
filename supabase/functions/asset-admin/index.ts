@@ -2,7 +2,7 @@
 // 管理员资产台账：新增单个资产、删除资产。批量导入走 import-assets。
 
 import { handle, readJson, assert, ok, HttpError, clientIp } from "../_shared/http.ts";
-import { requireUser, assertActor, serviceClient } from "../_shared/auth.ts";
+import { requireUser, assertActor, serviceClient, assertModulePermission } from "../_shared/auth.ts";
 import { writeLog } from "../_shared/log.ts";
 
 interface AssetInput {
@@ -180,7 +180,8 @@ async function updateAsset(db: ReturnType<typeof serviceClient>, id: string, inp
 
 Deno.serve((req) =>
   handle(req, async (req, requestId) => {
-    const { profile, db } = await requireUser(req, ["admin"]);
+    const { profile, db } = await requireUser(req);
+    await assertModulePermission(db, profile, "assets", "operate");
     const body = await readJson<{
       actor_uid?: string;
       action?: string;
@@ -218,11 +219,24 @@ Deno.serve((req) =>
         const { data: asset } = await db.from("assets").select("id, code, name").eq("id", id).maybeSingle();
         if (!asset) throw new HttpError(404, "NOT_FOUND", "资产不存在或已删除");
 
-        const { count } = await db.from("asset_loan_items")
-          .select("id", { head: true, count: "exact" })
+        // 只有未结束的借出会阻止删除；已归还/已驳回/已取消的历史明细在删除时一并清理，
+        // 借出单头和审批记录仍保留，避免“已还完却永远删不掉”。
+        const { data: loanItems, error: itemsError } = await db.from("asset_loan_items")
+          .select("id, loan_id, asset_loans(status, returned_at)")
           .eq("asset_id", id);
-        if ((count ?? 0) > 0) {
-          throw new HttpError(422, "BUSINESS_RULE", "该资产存在借出记录，不能删除；请先归还并清理借出历史");
+        if (itemsError) throw new HttpError(500, "INTERNAL", `读取借出记录失败：${itemsError.message}`);
+        const active = (loanItems ?? []).filter((row: any) => {
+          const loan = Array.isArray(row.asset_loans) ? row.asset_loans[0] : row.asset_loans;
+          const status = loan?.status;
+          return !["returned", "rejected", "cancelled"].includes(status);
+        });
+        if (active.length > 0) {
+          throw new HttpError(422, "BUSINESS_RULE", `该资产还有 ${active.length} 条未结束的借出记录，请先归还或驳回后再删除`);
+        }
+        if ((loanItems ?? []).length > 0) {
+          const { error: cleanError } = await db.from("asset_loan_items")
+            .delete().eq("asset_id", id);
+          if (cleanError) throw new HttpError(500, "INTERNAL", `清理借出历史失败：${cleanError.message}`);
         }
 
         const { error } = await db.from("assets").delete().eq("id", id);

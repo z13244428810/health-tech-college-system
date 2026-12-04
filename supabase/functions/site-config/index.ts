@@ -24,7 +24,7 @@ Deno.serve((req) =>
       repair_sla_normal_hours?: number;
       repair_sla_urgent_hours?: number;
       task_reminder_hours?: number;
-      role_permissions?: Record<string, string[]>;
+      role_permissions?: Record<string, Record<string, "view" | "operate"> | string[]>;
     }>(req);
     assertActor(body.actor_uid, profile);
 
@@ -45,7 +45,7 @@ Deno.serve((req) =>
       if (!obj?.length) console.warn("[site-config] logo object not found", logoPath);
     }
 
-    let rolePermissions: Record<string, string[]> = before.role_permissions ?? {};
+    let rolePermissions: Record<string, Record<string, "view" | "operate"> | string[]> = before.role_permissions ?? {};
     if (body.role_permissions !== undefined) {
       assert(
         body.role_permissions !== null && typeof body.role_permissions === "object" && !Array.isArray(body.role_permissions),
@@ -55,11 +55,25 @@ Deno.serve((req) =>
       assert(extra.length === 0, `不支持的角色：${extra.join("、")}`);
       rolePermissions = {};
       for (const role of ROLE_KEYS) {
-        const list = body.role_permissions[role];
-        assert(Array.isArray(list), `${role} 权限需为数组`);
-        const unknown = list.filter((k) => !PAGE_KEYS.has(String(k)));
-        assert(unknown.length === 0, `${role} 含未知页面：${unknown.join("、")}`);
-        rolePermissions[role] = [...new Set(list.map(String))];
+        const raw = body.role_permissions[role];
+        assert(
+          raw !== null && typeof raw === "object",
+          `${role} 权限格式不正确`,
+        );
+        const one: Record<string, "view" | "operate"> = {};
+        if (Array.isArray(raw)) {
+          // 兼容旧配置：数组表示可操作
+          const unknown = raw.filter((k) => !PAGE_KEYS.has(String(k)));
+          assert(unknown.length === 0, `${role} 含未知页面：${unknown.join("、")}`);
+          for (const page of [...new Set(raw.map(String))]) one[page] = "operate";
+        } else {
+          for (const [page, level] of Object.entries(raw)) {
+            assert(PAGE_KEYS.has(page), `${role} 含未知页面：${page}`);
+            assert(level === "view" || level === "operate", `${role}·${page} 只能是 view 或 operate`);
+            one[page] = level;
+          }
+        }
+        rolePermissions[role] = one;
       }
     }
 

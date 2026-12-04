@@ -2,7 +2,7 @@
 // 报修状态流转与补录关联；状态机由 fn_repair_transition / fn_repair_link 保证。
 
 import { handle, readJson, assert, ok, HttpError } from "../_shared/http.ts";
-import { requireUser, assertActor } from "../_shared/auth.ts";
+import { requireUser, assertActor, assertModulePermission } from "../_shared/auth.ts";
 
 const ACTIONS = new Set([
   "accept", "reject", "assign", "transfer", "hold", "resume",
@@ -11,7 +11,8 @@ const ACTIONS = new Set([
 
 Deno.serve((req) =>
   handle(req, async (req, requestId) => {
-    const { profile, db } = await requireUser(req, ["admin", "academic", "teacher"]);
+    const { profile, db } = await requireUser(req);
+    await assertModulePermission(db, profile, "repairs", "operate");
     const body = await readJson<{
       actor_uid?: string;
       repair_id?: string;

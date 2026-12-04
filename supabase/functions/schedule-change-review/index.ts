@@ -1,11 +1,12 @@
 // supabase/functions/schedule-change-review/index.ts
 // 两级审批：第一次教务/管理员，第二次仅管理员（fn 内部再次校验）。
 import { handle, readJson, assert, ok, HttpError } from "../_shared/http.ts";
-import { requireUser, assertActor } from "../_shared/auth.ts";
+import { requireUser, assertActor, assertModulePermission } from "../_shared/auth.ts";
 
 Deno.serve((req) =>
   handle(req, async (req, requestId) => {
-    const { profile, db } = await requireUser(req, ["admin", "academic"]);
+    const { profile, db } = await requireUser(req);
+    await assertModulePermission(db, profile, "changes", "operate");
     const body = await readJson<{
       actor_uid?: string;
       change_id?: string;

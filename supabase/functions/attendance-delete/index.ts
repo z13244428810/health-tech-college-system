@@ -2,12 +2,13 @@
 // 管理员删除考勤场次或单条学生明细；场次删除会级联删除该场次全部明细。
 
 import { handle, readJson, assert, ok, HttpError, clientIp } from "../_shared/http.ts";
-import { requireUser, assertActor } from "../_shared/auth.ts";
+import { requireUser, assertActor, assertModulePermission } from "../_shared/auth.ts";
 import { writeLog } from "../_shared/log.ts";
 
 Deno.serve((req) =>
   handle(req, async (req, requestId) => {
-    const { profile, db } = await requireUser(req, ["admin"]);
+    const { profile, db } = await requireUser(req);
+    await assertModulePermission(db, profile, "attendance", "operate");
     const body = await readJson<{
       actor_uid?: string;
       session_id?: string;

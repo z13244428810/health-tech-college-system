@@ -1,7 +1,7 @@
 // supabase/functions/attendance-save/index.ts
 // 出勤上传：教师（授课班级）或管理员白名单学生；实际权限在 fn_attendance_upsert 内二次校验。
 import { handle, readJson, assert, ok, HttpError } from "../_shared/http.ts";
-import { requireUser, assertActor } from "../_shared/auth.ts";
+import { requireUser, assertActor, assertModulePermission } from "../_shared/auth.ts";
 
 interface RecordRow {
   student_id?: string;
@@ -13,7 +13,8 @@ const STATUSES = new Set(["present", "late", "early_leave", "absent", "excused"]
 
 Deno.serve((req) =>
   handle(req, async (req, requestId) => {
-    const { profile, db } = await requireUser(req, ["admin", "academic", "teacher", "student"]);
+    const { profile, db } = await requireUser(req);
+    await assertModulePermission(db, profile, "attendance", "operate");
     const body = await readJson<{
       actor_uid?: string;
       class_id?: string;
