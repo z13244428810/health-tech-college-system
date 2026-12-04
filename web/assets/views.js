@@ -1787,7 +1787,7 @@
     const pending = st.changes.filter((x) => ["pending_academic", "pending_admin"].includes(x.status));
     return h("div", {},
       page("调窜课", "教师实时申请；教务 → 管理员两级审批；提交即冻结", [
-        A.isTeacher() && A.canOperate("changes") ? h("button", { class: "btn btn-primary", onclick: () => changeForm(A) }, "申请调窜课") : null,
+        (A.isTeacher() || A.isAdmin()) && A.canOperate("changes") ? h("button", { class: "btn btn-primary", onclick: () => changeForm(A) }, A.isAdmin() ? "代教师申请调窜课" : "申请调窜课") : null,
         h("button", { class: "btn btn-ghost", onclick: () => exportChanges(A, rows) }, "导出"),
       ]),
       pending.length ? A.alert(`当前冻结 ${pending.length} 组：${pending.map((x) => `${x.class_name} / ${x.teacher_name}`).join("；")}。冻结期间课表导入需管理员确认，冲突放行不得绕过冻结。`, "warn") : null,
@@ -1810,7 +1810,7 @@
           { title: "状态", render: (x) => b(x.status) },
           { title: "", render: (x) => h("div", { class: "flex" },
             h("button", { class: "btn btn-sm btn-ghost", onclick: () => changeDetail(A, x) }, "详情"),
-            x.status === "pending_academic" && A.isAcademic() && A.canOperate("changes") ? h("button", { class: "btn btn-sm btn-primary", onclick: () => reviewChange(A, x, "academic") }, "教务通过") : null,
+            x.status === "pending_academic" && (A.isAcademic() || A.isAdmin()) && A.canOperate("changes") ? h("button", { class: "btn btn-sm btn-primary", onclick: () => reviewChange(A, x, "academic") }, A.isAdmin() ? "审核通过" : "教务通过") : null,
             x.status === "pending_admin" && A.isAdmin() ? h("button", { class: "btn btn-sm btn-primary", onclick: () => reviewChange(A, x, "admin") }, "终审通过") : null,
             ["pending_academic", "pending_admin"].includes(x.status) && A.isAdmin() ? h("button", { class: "btn btn-sm btn-danger", onclick: () => rejectChange(A, x) }, "驳回") : null), width: "190px" },
         ], rows, { empty: "没有调窜课申请" })));
@@ -1828,7 +1828,7 @@
   }
 
   function reviewChange(A, x, level) {
-    confirm(A, level === "academic" ? "教务审核通过？" : "终审通过？", level === "academic" ? "通过后转管理员终审，冻结持续。" : "通过后更新课表 override，并解除冻结。", () => {
+    confirm(A, level === "academic" ? (A.isAdmin() ? "审核通过并转终审？" : "教务审核通过？") : "终审通过？", level === "academic" ? "通过后转管理员终审，冻结持续。" : "通过后更新课表 override，并解除冻结。", () => {
       A.action({
         fn: "schedule-change-review", body: { change_id: x.id, level, decision: "approve" },
         demo: () => { x.status = level === "academic" ? "pending_admin" : "approved"; },
@@ -1884,8 +1884,10 @@
     scheduleSel.addEventListener("change", syncSchedule);
     const courses = [...new Set(A.store.schedules.map((s) => s.course_name))];
     A.modal({
-      title: "申请调窜课", width: "680px",
-      body: h("div", { class: "stack" }, A.alert("提交后立即冻结该班级与教师，两级审批完成前不得导入课表或特批冲突。申请必须绑定一条具体课表条目。", "warn"),
+      title: A.isAdmin() ? "代教师申请调窜课" : "申请调窜课", width: "680px",
+      body: h("div", { class: "stack" }, A.alert(A.isAdmin()
+        ? "管理员可以代任意教师选择其课表条目提交；提交后仍按“教务审核 → 管理员终审”流转，并立即冻结该班级与教师。"
+        : "提交后立即冻结该班级与教师，两级审批完成前不得导入课表或特批冲突。申请必须绑定一条具体课表条目。", "warn"),
         h("datalist", { id: "course-list" }, courses.map((c) => h("option", { value: c }))),
         field("选择课表条目", scheduleSel), info, field("班级", cls), field("课程名称", course), field("原上课日期", original), field("目标日期", target),
         h("div", { class: "grid grid-2" }, field("目标开始时间", start), field("目标结束时间", end)), field("原因", reason)),
@@ -1897,8 +1899,11 @@
           if (cls.value !== s.class_id) return toast("班级与所选课表条目不匹配", "err");
           if (!end.value || end.value <= start.value) return toast("目标结束时间必须晚于开始时间", "err");
           const c = A.store.classes.find((x) => x.id === cls.value);
+          const teacherId = s.teacher_id || (A.isTeacher() ? A.profile.id : null);
+          if (!teacherId) return toast("该课表条目尚未指定教师，无法代为申请调窜课", "err");
+          const teacher = A.store.users.find((x) => x.id === teacherId);
           const payload = {
-            semester_id: A.currentSemesterId, teacher_id: s.teacher_id || A.profile.id, class_id: c.id,
+            semester_id: A.currentSemesterId, teacher_id: teacherId, class_id: c.id,
             course_name: course.value.trim(), schedule_id: s.id, original_date: original.value,
             original_start: String(s.start_time || "").slice(0, 5) || null, original_end: String(s.end_time || "").slice(0, 5) || null,
             target_date: target.value, target_start: start.value, target_end: end.value, reason: reason.value.trim(),
@@ -1906,7 +1911,7 @@
           };
           try {
             if (A.demo) {
-              A.store.changes.unshift({ id: "chg-" + Date.now(), teacher_id: A.profile.id, teacher_name: A.profile.full_name, class_id: c.id, class_name: c.name, ...payload, created_at: new Date().toISOString() });
+              A.store.changes.unshift({ id: "chg-" + Date.now(), teacher_id: teacherId, teacher_name: teacher?.full_name || s.teacher_name || "—", class_id: c.id, class_name: c.name, ...payload, created_at: new Date().toISOString() });
               A.demoLog("提交", "调窜课", course.value);
               A.closeModal(); A.render(); return toast("已提交并冻结，等待教务审核", "ok");
             }
