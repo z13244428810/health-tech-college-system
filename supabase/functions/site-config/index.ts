@@ -8,7 +8,7 @@ import { writeLog } from "../_shared/log.ts";
 // 可由管理员分配给教师/教务/学生的页面（用户管理与系统设置始终仅管理员）
 const PAGE_KEYS = new Set([
   "dashboard", "assets", "rooms", "loans", "repairs", "schedule", "changes",
-  "attendance", "leave", "tasks", "stats", "logs", "notifications",
+  "attendance", "leave", "tasks", "stats", "logs", "notifications", "notice", "publicity",
 ]);
 const ROLE_KEYS = ["teacher", "academic", "counselor", "student"] as const;
 
@@ -25,6 +25,8 @@ Deno.serve((req) =>
       repair_sla_urgent_hours?: number;
       task_reminder_hours?: number;
       role_permissions?: Record<string, Record<string, "view" | "operate"> | string[]>;
+      notification_senders?: string[];
+      notice_publishers?: string[];
     }>(req);
     assertActor(body.actor_uid, profile);
 
@@ -85,6 +87,25 @@ Deno.serve((req) =>
       updated_by: profile.id,
       updated_at: new Date().toISOString(),
     };
+
+    const normalizeIds = async (value: unknown, label: string): Promise<string[]> => {
+      assert(Array.isArray(value), `${label}格式不正确`);
+      const ids = [...new Set(value.map((v) => String(v || "").trim()).filter(Boolean))];
+      assert(ids.length <= 200, `${label}最多 200 人`);
+      assert(ids.every((id) => /^[0-9a-f-]{36}$/i.test(id)), `${label}含非法用户 ID`);
+      if (ids.length) {
+        const { data, error } = await db.from("profiles").select("id").in("id", ids);
+        if (error) throw new HttpError(500, "INTERNAL", "校验发放人员失败");
+        assert((data || []).length === ids.length, `${label}含不存在的用户`);
+      }
+      return ids;
+    };
+    if (body.notification_senders !== undefined) {
+      patch.notification_senders = await normalizeIds(body.notification_senders, "站内信发放人员");
+    }
+    if (body.notice_publishers !== undefined) {
+      patch.notice_publishers = await normalizeIds(body.notice_publishers, "公告发布人员");
+    }
     if (body.primary_color) {
       assert(/^#[0-9a-fA-F]{6}$/.test(body.primary_color), "主题色需为 #RRGGBB");
       patch.primary_color = body.primary_color;
@@ -120,6 +141,8 @@ Deno.serve((req) =>
           repair_sla_urgent_hours: before.repair_sla_urgent_hours,
           task_reminder_hours: before.task_reminder_hours,
           role_permissions: before.role_permissions,
+          notification_senders: before.notification_senders,
+          notice_publishers: before.notice_publishers,
         },
         after: {
           title: after.title, subtitle: after.subtitle, logo_path: after.logo_path,
@@ -127,6 +150,8 @@ Deno.serve((req) =>
           repair_sla_urgent_hours: after.repair_sla_urgent_hours,
           task_reminder_hours: after.task_reminder_hours,
           role_permissions: after.role_permissions,
+          notification_senders: after.notification_senders,
+          notice_publishers: after.notice_publishers,
         },
       },
       ip: clientIp(req),

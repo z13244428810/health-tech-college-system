@@ -110,12 +110,21 @@
 
   const leaves = [];
 
+  const notices = [
+    { id: "no1", kind: "notice", title: "第 15 周教学检查安排", body: "本周三下午开展教学资料检查，请各位教师提前准备授课计划、教案与听课记录。", publisher_id: "u-admin", publisher_name: "姜阳", status: "published", visible_all: true, visible_roles: [], visible_class_ids: [], visible_user_ids: [], hidden_user_ids: [], published_at: at(-1, 9), created_at: at(-1, 9) },
+    { id: "no2", kind: "publicity", title: "2026 学年助学金拟推荐名单公示", body: "经班级评议与学院审核，现公示助学金拟推荐名单，公示期 3 个工作日。如有异议请向学院办公室反映。", publisher_id: "u-admin", publisher_name: "姜阳", status: "published", visible_all: false, visible_roles: ["teacher", "counselor", "academic", "student"], visible_class_ids: [], visible_user_ids: [], hidden_user_ids: [], published_at: at(-2, 10), created_at: at(-2, 10) },
+  ];
+
   const notifications = [
     { id: "n1", title: "借出申请待审批", body: "王雅琴提交了 J202612030001，共 2 件。", category: "loan", ref: "#/loans", audience: ["admin", "academic"], read_at: null, created_at: at(0, 10) },
     { id: "n2", title: "报修 SLA 超时", body: "W202612030001 心肺复苏模拟人已超时 2.5 小时。", category: "repair", ref: "#/repairs", audience: ["admin", "academic", "teacher"], read_at: null, created_at: at(0, 9) },
     { id: "n3", title: "任务 24 小时内截止", body: "「12月教学检查材料提交」将在 24 小时后截止。", category: "task", ref: "#/tasks", audience: ["teacher", "admin"], read_at: at(-1, 15), created_at: at(-1, 14) },
     { id: "n4", title: "调窜课待终审", body: "王雅琴的调窜课申请已通过教务审核。", category: "schedule", ref: "#/changes", audience: ["admin", "academic"], read_at: null, created_at: at(-1, 17) },
     { id: "n5", title: "本周课表已发布", body: "2026-2027-1 学期第 14 周课表已发布，请查看。", category: "schedule", ref: "#/schedule", audience: ["student", "teacher"], read_at: null, created_at: at(-2, 8) },
+  ];
+
+  const sentBatches = [
+    { batch_id: "demo-batch-1", title: "第 15 周课表调整提醒", body: "请各位教师核对第 15 周课表，有冲突及时提交调窜课申请。", publisher_name: "姜阳", recipients: 6, read_count: 4, created_at: at(-1, 8) },
   ];
 
   const logs = [
@@ -145,7 +154,7 @@
 
   window.MOCK = {
     classes, users, rooms, assets, loans, repairs, schedules, changes, tasks,
-    roster, leaves, notifications, logs, exports, statsWeekly,
-    site: { title: "健康科技学院", subtitle: "综合管理系统", logo_path: null, primary_color: "#0f766e", repair_sla_normal_hours: 72, repair_sla_urgent_hours: 24, task_reminder_hours: 24 },
+    roster, leaves, notifications, notices, sentBatches, logs, exports, statsWeekly,
+    site: { title: "健康科技学院", subtitle: "综合管理系统", logo_path: null, primary_color: "#0f766e", repair_sla_normal_hours: 72, repair_sla_urgent_hours: 24, task_reminder_hours: 24, notification_senders: [], notice_publishers: [] },
   };
 })();

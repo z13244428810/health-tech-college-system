@@ -95,6 +95,22 @@ export async function assertModulePermission(
   }
 }
 
+// 站内信发放、公告/公示发布属于管理员单独授权的能力，不受角色页面权限限制。
+export async function assertSiteActor(
+  db: SupabaseClient,
+  profile: Profile,
+  field: "notification_senders" | "notice_publishers",
+): Promise<void> {
+  if (profile.role === "admin") return;
+  const { data, error } = await db.from("site_config")
+    .select(field).eq("id", 1).maybeSingle();
+  if (error) throw new HttpError(500, "INTERNAL", "读取发布权限失败");
+  const ids = (data?.[field] as string[] | null) ?? [];
+  if (!ids.includes(profile.id)) {
+    throw new HttpError(403, "FORBIDDEN", "管理员尚未授予该功能的发放/发布权限");
+  }
+}
+
 // 敏感写必须显式传 actor_uid，且与 JWT 的 sub 一致
 export function assertActor(bodyActor: unknown, profile: Profile): void {
   if (typeof bodyActor !== "string" || !bodyActor) {

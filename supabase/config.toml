@@ -74,6 +74,12 @@ verify_jwt = true
 [functions.task-assign]
 verify_jwt = true
 
+[functions.notify-admin]
+verify_jwt = true
+
+[functions.notice-admin]
+verify_jwt = true
+
 [functions.task-update]
 verify_jwt = true
 

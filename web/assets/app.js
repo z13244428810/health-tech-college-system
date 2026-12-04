@@ -18,23 +18,23 @@
   const ROLE_NAMES = { admin: "管理员", academic: "教务", teacher: "教师", counselor: "辅导员", student: "学生" };
   const ROLE_TONES = { admin: "brand", academic: "info", teacher: "ok", counselor: "warn", student: "gray" };
 
-  const ASSIGNABLE_PAGES = ["dashboard", "assets", "rooms", "loans", "repairs", "schedule", "changes", "attendance", "leave", "tasks", "stats", "logs", "notifications"];
+  const ASSIGNABLE_PAGES = ["dashboard", "assets", "rooms", "loans", "repairs", "schedule", "changes", "attendance", "leave", "tasks", "stats", "logs", "notifications", "notice", "publicity"];
   const ACCESS = {
-    admin: ["dashboard", "assets", "rooms", "loans", "repairs", "schedule", "changes", "attendance", "leave", "tasks", "users", "stats", "logs", "notifications", "settings"],
-    academic: ["dashboard", "assets", "rooms", "loans", "repairs", "schedule", "changes", "attendance", "leave", "tasks", "stats", "logs", "notifications"],
-    teacher: ["dashboard", "assets", "rooms", "loans", "repairs", "schedule", "changes", "attendance", "leave", "tasks", "stats", "notifications"],
-    counselor: ["dashboard", "leave", "attendance", "loans", "notifications"],
-    student: ["dashboard", "schedule", "attendance", "leave", "loans", "notifications"],
+    admin: ["dashboard", "assets", "rooms", "loans", "repairs", "schedule", "changes", "attendance", "leave", "tasks", "users", "stats", "logs", "notifications", "notice", "publicity", "settings"],
+    academic: ["dashboard", "assets", "rooms", "loans", "repairs", "schedule", "changes", "attendance", "leave", "tasks", "stats", "logs", "notifications", "notice", "publicity"],
+    teacher: ["dashboard", "assets", "rooms", "loans", "repairs", "schedule", "changes", "attendance", "leave", "tasks", "stats", "notifications", "notice", "publicity"],
+    counselor: ["dashboard", "leave", "attendance", "loans", "notifications", "notice", "publicity"],
+    student: ["dashboard", "schedule", "attendance", "leave", "loans", "notifications", "notice", "publicity"],
   };
 
   // 功能权限只有两级：查看 view / 操作 operate；管理员始终拥有全部操作权。
   // 默认值沿用旧角色可见范围，但教师/教务的请假只读，辅导员/管理员可审批。
   const DEFAULT_PERMS = {
     admin: Object.fromEntries(ASSIGNABLE_PAGES.map((k) => [k, "operate"])),
-    academic: Object.fromEntries(ACCESS.academic.map((k) => [k, k === "leave" ? "view" : "operate"])),
-    teacher: Object.fromEntries(ACCESS.teacher.map((k) => [k, ["assets", "rooms", "schedule", "stats", "leave"].includes(k) ? "view" : "operate"])),
-    counselor: { dashboard: "view", leave: "operate", attendance: "view", loans: "view", notifications: "view" },
-    student: { dashboard: "view", schedule: "view", attendance: "view", leave: "operate", loans: "operate", notifications: "view" },
+    academic: Object.fromEntries(ACCESS.academic.map((k) => [k, ["leave", "notice", "publicity"].includes(k) ? "view" : "operate"])),
+    teacher: Object.fromEntries(ACCESS.teacher.map((k) => [k, ["assets", "rooms", "schedule", "stats", "leave", "notice", "publicity"].includes(k) ? "view" : "operate"])),
+    counselor: { dashboard: "view", leave: "operate", attendance: "view", loans: "view", notifications: "view", notice: "view", publicity: "view" },
+    student: { dashboard: "view", schedule: "view", attendance: "view", leave: "operate", loans: "operate", notifications: "view", notice: "view", publicity: "view" },
   };
 
   const NAV = [
@@ -63,6 +63,13 @@
       ],
     },
     {
+      title: "公告与通知", items: [
+        { id: "notice", label: "公告栏", icon: "▤" },
+        { id: "publicity", label: "公示栏", icon: "▥" },
+        { id: "notifications", label: "站内信", icon: "✉" },
+      ],
+    },
+    {
       title: "系统", items: [
         { id: "users", label: "用户与权限", icon: "♜" },
         { id: "settings", label: "系统设置", icon: "⚙" },
@@ -86,6 +93,8 @@
     logs: ["操作日志", "审计留痕 6 个月"],
     settings: ["系统设置", "站点标题、Logo 与 SLA"],
     notifications: ["站内信", "审批与提醒"],
+    notice: ["公告栏", "学院通知与工作安排"],
+    publicity: ["公示栏", "评优、资助与结果公示"],
     forbidden: ["无权访问", "当前角色没有该页面权限"],
   };
 
@@ -519,13 +528,39 @@
       const role = this.profile?.role;
       if (!role) return [];
       if (role === "admin") return ACCESS.admin;
-      return Object.keys(this.rolePermissionMap(role)).filter((k) => ASSIGNABLE_PAGES.includes(k));
+      const pages = Object.keys(this.rolePermissionMap(role)).filter((k) => ASSIGNABLE_PAGES.includes(k));
+      if (this.isNotificationSender() && !pages.includes("notifications")) pages.push("notifications");
+      if (this.isNoticePublisher()) {
+        if (!pages.includes("notice")) pages.push("notice");
+        if (!pages.includes("publicity")) pages.push("publicity");
+      }
+      return pages;
+    },
+
+    isNotificationSender() {
+      const id = this.profile?.id;
+      return Boolean(id && (this.site?.notification_senders || []).includes(id));
+    },
+
+    isNoticePublisher() {
+      const id = this.profile?.id;
+      return Boolean(id && (this.site?.notice_publishers || []).includes(id));
+    },
+
+    canSendNotifications() {
+      return this.profile?.role === "admin" || this.isNotificationSender();
+    },
+
+    canPublishNotice(kind) {
+      return this.profile?.role === "admin" || this.isNoticePublisher() || this.canOperate(kind);
     },
 
     canOperate(path) {
       const role = this.profile?.role;
       if (!role) return false;
       if (role === "admin") return true;
+      if (path === "notifications" && this.isNotificationSender()) return true;
+      if (["notice", "publicity"].includes(path) && this.isNoticePublisher()) return true;
       return this.rolePermissionMap(role)[path] === "operate";
     },
 
@@ -662,7 +697,7 @@
     // 查看权限只读：隐藏会改数据的按钮；详情、导出、筛选等只读按钮保留。
     applyViewOnly(root) {
       if (this.canOperate(this.route)) return;
-      const writeText = /(新增|编辑|删除|导入|提交|审批|通过|驳回|保存|申请|发起|归还|调拨|分配|完成|移除|改派|停用|启用|重置|上传|录入|登记|处置|处理|撤回|发布|清理)/;
+      const writeText = /(新增|编辑|删除|导入|提交|审批|通过|驳回|保存|申请|发起|归还|调拨|分配|完成|移除|改派|停用|启用|重置|上传|录入|登记|处置|处理|撤回|发布|清理|发放)/;
       root.querySelectorAll("button").forEach((btn) => {
         const text = String(btn.textContent || "").trim();
         if (text && writeText.test(text) && !/(查看|详情|导出|返回|关闭|取消|刷新|筛选|搜索|登录|退出)/.test(text)) {
@@ -776,6 +811,23 @@
       }
     },
 
+    async loadSentNotifications(force = false) {
+      if (this.sentLoaded && !force) return;
+      this.sentLoaded = true;
+      if (this.demo) {
+        this.sentBatches = this.store.sentBatches || [];
+        return;
+      }
+      try {
+        const data = await this.invoke("notify-admin", { action: "list" });
+        this.sentBatches = data?.data || [];
+        this.render();
+      } catch (e) {
+        console.warn("[sent-notifications]", e.message);
+        this.sentBatches = [];
+      }
+    },
+
     /* ---------- 数据 ---------- */
     async hydrate() {
       if (this.demo || !this.client) return;
@@ -791,7 +843,7 @@
           return null;
         }
       };
-      const [semester, profiles, classes, rooms, assets, roomAssets, loans, loanItems, loanSteps, repairs, schedules, changes, overrides, tasks, leaves, grants, notifications, operationLogs, exportLogs, exportWeekly, operationWeekly, moduleDistribution] = await Promise.all([
+      const [semester, profiles, classes, rooms, assets, roomAssets, loans, loanItems, loanSteps, repairs, schedules, changes, overrides, tasks, leaves, grants, notifications, notices, operationLogs, exportLogs, exportWeekly, operationWeekly, moduleDistribution] = await Promise.all([
         q("semesters", "id, name, start_date, end_date, current_week, is_current", (r) => r.eq("is_current", true).maybeSingle()),
         q("profiles", "id, login_no, full_name, role, class_id, phone, email, is_active, must_change_password"),
         q("classes", "id, name, grade, major, head_teacher_id, counselor_id", (r) => r.is("deleted_at", null).eq("is_active", true)),
@@ -808,6 +860,7 @@
         q("leave_requests", "*", (r) => r.order("created_at", { ascending: false }).limit(200)),
         q("upload_grants", "*"),
         q("notifications", "*", (r) => r.order("created_at", { ascending: false }).limit(30)),
+        q("notices", "*", (r) => r.eq("status", "published").order("published_at", { ascending: false }).limit(100)),
         q("operation_log", "*", (r) => r.order("created_at", { ascending: false }).limit(50)),
         q("export_log", "*", (r) => r.order("created_at", { ascending: false }).limit(50)),
         q("v_export_stats_weekly", "*", (r) => r.order("week_start", { ascending: false }).limit(200)),
@@ -862,6 +915,7 @@
       apply("leaves", leaves, (l) => ({ ...l, student_name: pName(l.student_id), class_name: cName(l.class_id) }));
       apply("grants", grants, (g) => ({ ...g, student_name: pName(g.student_id), class_name: cName(g.class_id) }));
       apply("notifications", notifications, (n) => ({ ...n, ref: n.ref_id ? `#/notifications` : "#/notifications" }));
+      apply("notices", notices, (n) => ({ ...n, publisher_name: pName(n.publisher_id) }));
       apply("logs", operationLogs, (l) => ({ ...l, actor_name: l.actor_name || "—", detail: l.detail || l.action }));
       apply("exports", exportLogs);
       apply("exportWeekly", exportWeekly);

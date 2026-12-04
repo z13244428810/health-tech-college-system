@@ -2380,7 +2380,7 @@
       ["loans", "借出管理"], ["repairs", "报修管理"], ["schedule", "课表管理"],
       ["changes", "调窜课"], ["attendance", "出勤管理"], ["leave", "请假管理"],
       ["tasks", "工作任务"], ["stats", "数据统计"], ["logs", "操作日志"],
-      ["notifications", "通知中心"],
+      ["notifications", "通知中心"], ["notice", "公告栏"], ["publicity", "公示栏"],
     ];
     const ROLES = [["teacher", "教师"], ["counselor", "辅导员"], ["academic", "教务"], ["student", "学生"]];
     const levels = [["", "不可见"], ["view", "查看"], ["operate", "操作"]];
@@ -2948,19 +2948,284 @@
   }
 
   /* ---------------- 站内信 ---------------- */
+  function recipientSummary(n) {
+    if (n.visible_all) return "全体";
+    const parts = [];
+    if ((n.visible_roles || []).length) parts.push(n.visible_roles.map(ROLE_NAME).join("、"));
+    if ((n.visible_class_ids || []).length) parts.push(`班级 ${n.visible_class_ids.length} 个`);
+    if ((n.visible_user_ids || []).length) parts.push(`指定 ${n.visible_user_ids.length} 人`);
+    if (!parts.length) parts.push("指定范围");
+    if ((n.hidden_user_ids || []).length) parts.push(`排除 ${n.hidden_user_ids.length} 人`);
+    return parts.join(" · ");
+  }
+
+  function senderModal(A) {
+    const users = A.store.users.filter((u) => u.is_active !== false);
+    const selected = new Set(A.site?.notification_senders || []);
+    const list = h("select", { class: "select", multiple: true, size: Math.min(10, Math.max(4, users.length)), style: "height:auto" },
+      users.map((u) => h("option", { value: u.id, selected: selected.has(u.id) }, `${u.full_name} · ${u.login_no} · ${ROLE_NAME(u.role)}`)));
+    A.modal({
+      title: "站内信发放人员", width: "620px",
+      body: h("div", { class: "stack" },
+        A.alert("被选中的人即使角色权限只有“查看”，也会出现“发送站内信”按钮；管理员始终可以发放并管理全部批次。按住 Ctrl / Command 可多选。", "info"),
+        list),
+      footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "取消"),
+        h("button", { class: "btn btn-primary", onclick: async () => {
+          const ids = Array.from(list.selectedOptions).map((o) => o.value);
+          try {
+            if (A.demo) A.saveSite({ notification_senders: ids });
+            else await A.invoke("site-config", { notification_senders: ids });
+            A.closeModal(); A.render(); toast(`已保存 ${ids.length} 名发放人员`, "ok");
+          } catch (e) { toast(A.humanError(e), "err"); }
+        } }, "保存")],
+    });
+  }
+
+  function noticePublisherModal(A) {
+    const users = A.store.users.filter((u) => u.is_active !== false);
+    const selected = new Set(A.site?.notice_publishers || []);
+    const list = h("select", { class: "select", multiple: true, size: Math.min(10, Math.max(4, users.length)), style: "height:auto" },
+      users.map((u) => h("option", { value: u.id, selected: selected.has(u.id) }, `${u.full_name} · ${u.login_no} · ${ROLE_NAME(u.role)}`)));
+    A.modal({
+      title: "公告 / 公示发布人员", width: "620px",
+      body: h("div", { class: "stack" },
+        A.alert("被选中的人可以发布、编辑、删除自己发布的公告和公示；管理员可以管理全部内容。按住 Ctrl / Command 可多选。", "info"),
+        list),
+      footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "取消"),
+        h("button", { class: "btn btn-primary", onclick: async () => {
+          const ids = Array.from(list.selectedOptions).map((o) => o.value);
+          try {
+            if (A.demo) A.saveSite({ notice_publishers: ids });
+            else await A.invoke("site-config", { notice_publishers: ids });
+            A.closeModal(); A.render(); toast(`已保存 ${ids.length} 名发布人员`, "ok");
+          } catch (e) { toast(A.humanError(e), "err"); }
+        } }, "保存")],
+    });
+  }
+
+  function notificationForm(A) {
+    const title = h("input", { class: "input", placeholder: "标题，例如：本周课表调整通知" });
+    const body = h("textarea", { class: "textarea", placeholder: "正文内容，最多 2000 字" });
+    const mode = h("select", { class: "select" },
+      h("option", { value: "all" }, "全体在职人员"),
+      h("option", { value: "roles" }, "按角色"),
+      h("option", { value: "classes" }, "按班级"),
+      h("option", { value: "users" }, "指定人员"));
+    const roles = h("div", { class: "flex", style: "flex-wrap:wrap;gap:10px" },
+      ["teacher", "counselor", "academic", "student", "admin"].map((r) => h("label", { class: "flex", style: "gap:6px" },
+        h("input", { type: "checkbox", value: r }), ` ${ROLE_NAME(r)}`)));
+    const classSel = h("select", { class: "select", multiple: true, size: 5, style: "height:auto" },
+      A.store.classes.map((c) => h("option", { value: c.id }, c.name)));
+    const userSel = h("select", { class: "select", multiple: true, size: 6, style: "height:auto" },
+      A.store.users.filter((u) => u.is_active !== false).map((u) => h("option", { value: u.id }, `${u.full_name} · ${u.login_no} · ${ROLE_NAME(u.role)}`)));
+    const selected = (el) => Array.from(el.selectedOptions || []).map((o) => o.value);
+    A.modal({
+      title: "发送站内信", width: "680px",
+      body: h("div", { class: "stack" },
+        A.alert("按所选范围逐个写入收件人的站内信；发送后可在“已发送”中编辑或删除整批。", "info"),
+        field("标题", title), field("正文", body), field("接收范围", mode),
+        field("角色（按角色发送时勾选）", roles),
+        field("班级（按班级发送时选择）", classSel),
+        field("人员（指定人员时选择，Ctrl / Command 多选）", userSel)),
+      footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "取消"),
+        h("button", { class: "btn btn-primary", onclick: async () => {
+          const t = title.value.trim(), c = body.value.trim();
+          if (t.length < 2) return toast("标题至少 2 个字", "err");
+          if (c.length < 2) return toast("正文至少 2 个字", "err");
+          const audience = { all: mode.value === "all" };
+          if (mode.value === "roles") audience.roles = [...roles.querySelectorAll("input:checked")].map((x) => x.value);
+          if (mode.value === "classes") audience.class_ids = selected(classSel);
+          if (mode.value === "users") audience.user_ids = selected(userSel);
+          if (!audience.all && !(audience.roles?.length || audience.class_ids?.length || audience.user_ids?.length)) {
+            return toast("请选择至少一个接收范围", "err");
+          }
+          try {
+            if (A.demo) {
+              A.store.sentBatches = A.store.sentBatches || [];
+              A.store.sentBatches.unshift({ batch_id: "demo-" + Date.now(), title: t, body: c, publisher_name: A.profile.full_name, recipients: mode.value === "all" ? A.store.users.length : 1, read_count: 0, created_at: new Date().toISOString() });
+              A.sentLoaded = false; A.closeModal(); A.render(); toast("站内信已发放（演示）", "ok");
+            } else {
+              const res = await A.invoke("notify-admin", { action: "send", title: t, body: c, audience });
+              A.sentLoaded = false;
+              await A.hydrate();
+              A.closeModal(); A.render();
+              toast(`已发送给 ${res.data?.recipients || 0} 人`, "ok");
+              A.loadSentNotifications(true);
+            }
+          } catch (e) { toast(A.humanError(e), "err"); }
+        } }, "发送")],
+    });
+  }
+
+  function editNotificationBatch(A, batch) {
+    const title = h("input", { class: "input", value: batch.title });
+    const body = h("textarea", { class: "textarea", value: batch.body });
+    A.modal({
+      title: "编辑已发站内信", width: "620px",
+      body: h("div", { class: "stack" }, field("标题", title), field("正文", body)),
+      footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "取消"),
+        h("button", { class: "btn btn-primary", onclick: async () => {
+          const t = title.value.trim(), c = body.value.trim();
+          if (t.length < 2 || c.length < 2) return toast("标题和正文至少 2 个字", "err");
+          try {
+            if (A.demo) { batch.title = t; batch.body = c; A.render(); }
+            else await A.invoke("notify-admin", { action: "edit", batch_id: batch.batch_id, title: t, body: c });
+            A.closeModal(); A.sentLoaded = false; A.loadSentNotifications(true); toast("已更新整批站内信", "ok");
+          } catch (e) { toast(A.humanError(e), "err"); }
+        } }, "保存")],
+    });
+  }
+
+  function deleteNotificationBatch(A, batch) {
+    confirm(A, "删除整批站内信？", `「${batch.title}」将从 ${batch.recipients} 名收件人的站内信中移除，操作不可恢复。`, async () => {
+      try {
+        if (A.demo) { A.store.sentBatches = (A.store.sentBatches || []).filter((x) => x.batch_id !== batch.batch_id); A.render(); }
+        else await A.invoke("notify-admin", { action: "delete", batch_id: batch.batch_id });
+        A.sentLoaded = false; A.loadSentNotifications(true); toast("已删除整批站内信", "ok");
+      } catch (e) { toast(A.humanError(e), "err"); }
+    }, "删除");
+  }
+
   A.views.notifications = function (A) {
-    const st = A.store;
     const list = A.visibleNotifications();
-    return h("div", {}, page("站内信", "审批、SLA 超时、任务临近截止与逾期提醒", [
-      h("button", { class: "btn btn-ghost", onclick: () => { list.forEach((n) => n.read_at = new Date().toISOString()); A.demoLog("已读", "站内信", "全部标记已读"); A.render(); toast("已全部标记为已读", "ok"); } }, "全部已读"),
-    ]),
-    h("div", { class: "card" }, h("div", { class: "todo-list" },
-      list.length ? list.map((n) => h("div", { class: "todo", style: n.read_at ? "opacity:.6" : "" },
-        h("span", { class: "t-dot " + (n.category === "repair" ? "red" : n.category === "schedule" ? "blue" : "") }),
-        h("div", { class: "t-body" }, h("b", {}, n.title), h("span", {}, n.body)),
-        h("span", { class: "t-time" }, fmtDateTime(n.created_at)),
-        h("button", { class: "btn btn-sm btn-ghost", onclick: () => { n.read_at = new Date().toISOString(); A.go((n.ref || "#/notifications").replace("#/", "")); } }, "查看"))) : A.empty("暂无站内信"))));
+    const canSend = A.canSendNotifications();
+    if (canSend && !A.sentLoaded) A.loadSentNotifications();
+    const sent = A.sentBatches || [];
+    return h("div", {},
+      page("站内信", "审批、SLA 超时、任务与系统提醒；管理员可按批次管理已发内容", [
+        h("button", { class: "btn btn-ghost", onclick: () => { list.forEach((n) => n.read_at = new Date().toISOString()); A.demoLog("已读", "站内信", "全部标记已读"); A.render(); toast("已全部标记为已读", "ok"); } }, "全部已读"),
+        canSend ? h("button", { class: "btn btn-primary", onclick: () => notificationForm(A) }, "发送站内信") : null,
+        A.isAdmin() ? h("button", { class: "btn btn-ghost", onclick: () => senderModal(A) }, "发放人员") : null,
+      ]),
+      card("我的站内信", h("div", { class: "todo-list" },
+        list.length ? list.map((n) => h("div", { class: "todo", style: n.read_at ? "opacity:.6" : "" },
+          h("span", { class: "t-dot " + (n.category === "repair" ? "red" : n.category === "schedule" ? "blue" : "") }),
+          h("div", { class: "t-body" }, h("b", {}, n.title), h("span", {}, n.body)),
+          h("span", { class: "t-time" }, fmtDateTime(n.created_at)),
+          h("button", { class: "btn btn-sm btn-ghost", onclick: () => { n.read_at = new Date().toISOString(); A.go((n.ref || "#/notifications").replace("#/", "")); } }, "查看"))) : A.empty("暂无站内信")), { sub: `${list.filter((n) => !n.read_at).length} 条未读` }),
+      canSend ? card("已发送", sent.length ? table([
+        { title: "标题", render: (x) => h("div", {}, h("b", {}, x.title), h("div", { class: "small muted" }, String(x.body || "").slice(0, 50))) },
+        { title: "发送人", render: (x) => x.publisher_name || "—" },
+        { title: "接收", render: (x) => `${x.recipients} 人` },
+        { title: "已读", render: (x) => `${x.read_count || 0} 人` },
+        { title: "时间", render: (x) => fmtDateTime(x.created_at) },
+        { title: "", render: (x) => h("div", { class: "flex" },
+          h("button", { class: "btn btn-sm btn-ghost", onclick: () => editNotificationBatch(A, x) }, "编辑"),
+          h("button", { class: "btn btn-sm btn-danger", onclick: () => deleteNotificationBatch(A, x) }, "删除")) },
+      ], sent, { empty: "还没有发放过站内信" }) : A.empty("还没有发放过站内信"), {
+        sub: A.isAdmin() ? "管理员可管理全部批次" : "只显示自己发出的批次",
+      }) : null);
   };
+
+  /* ---------------- 公告栏 / 公示栏 ---------------- */
+  function noticePublisherName(A, id) {
+    return A.store.users.find((u) => u.id === id)?.full_name || "—";
+  }
+
+  function noticeForm(A, kind, existing) {
+    const isEdit = Boolean(existing);
+    const title = h("input", { class: "input", value: existing?.title || "", placeholder: "标题，2-80 字" });
+    const body = h("textarea", { class: "textarea", value: existing?.body || "", placeholder: "正文，最多 5000 字" });
+    const all = h("input", { type: "checkbox", checked: existing ? existing.visible_all !== false : true });
+    const roleBoxes = ["teacher", "counselor", "academic", "student", "admin"].map((r) =>
+      h("label", { class: "flex", style: "gap:6px" }, h("input", { type: "checkbox", value: r, checked: (existing?.visible_roles || []).includes(r) }), ` ${ROLE_NAME(r)}`));
+    const roleWrap = h("div", { class: "flex", style: "flex-wrap:wrap;gap:10px" }, roleBoxes);
+    const classSel = h("select", { class: "select", multiple: true, size: 5, style: "height:auto" },
+      A.store.classes.map((c) => h("option", { value: c.id, selected: (existing?.visible_class_ids || []).includes(c.id) }, c.name)));
+    const userSel = h("select", { class: "select", multiple: true, size: 6, style: "height:auto" },
+      A.store.users.filter((u) => u.is_active !== false).map((u) => h("option", { value: u.id, selected: (existing?.visible_user_ids || []).includes(u.id) }, `${u.full_name} · ${u.login_no} · ${ROLE_NAME(u.role)}`)));
+    const hiddenSel = h("select", { class: "select", multiple: true, size: 6, style: "height:auto" },
+      A.store.users.filter((u) => u.is_active !== false).map((u) => h("option", { value: u.id, selected: (existing?.hidden_user_ids || []).includes(u.id) }, `${u.full_name} · ${u.login_no} · ${ROLE_NAME(u.role)}`)));
+    const selected = (el) => Array.from(el.selectedOptions || []).map((o) => o.value);
+    A.modal({
+      title: isEdit ? `编辑${kind === "notice" ? "公告" : "公示"}` : `发布${kind === "notice" ? "公告" : "公示"}`,
+      width: "760px",
+      body: h("div", { class: "stack" },
+        A.alert("“全体可见”时默认所有人可见，可在最下方排除指定人员；关闭“全体可见”后，必须至少选择一个角色、班级或人员。", "info"),
+        field("标题", title), field("正文", body),
+        h("label", { class: "flex", style: "gap:8px;font-weight:600" }, all, " 全体可见（可按下方排除人员）"),
+        field("可见角色", roleWrap),
+        field("可见班级（Ctrl / Command 多选）", classSel),
+        field("额外指定可见人员（Ctrl / Command 多选）", userSel),
+        field("指定不可见人员（Ctrl / Command 多选）", hiddenSel)),
+      footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "取消"),
+        h("button", { class: "btn btn-primary", onclick: async () => {
+          const t = title.value.trim(), c = body.value.trim();
+          if (t.length < 2) return toast("标题至少 2 个字", "err");
+          if (c.length < 2) return toast("正文至少 2 个字", "err");
+          const payload = {
+            action: isEdit ? "edit" : "publish",
+            notice_id: existing?.id,
+            kind,
+            title: t,
+            body: c,
+            visible_all: all.checked,
+            visible_roles: [...roleWrap.querySelectorAll("input:checked")].map((x) => x.value),
+            visible_class_ids: selected(classSel),
+            visible_user_ids: selected(userSel),
+            hidden_user_ids: selected(hiddenSel),
+          };
+          if (!payload.visible_all && !(payload.visible_roles.length || payload.visible_class_ids.length || payload.visible_user_ids.length)) {
+            return toast("未选择全体时，请至少选择一个可见范围", "err");
+          }
+          try {
+            if (A.demo) {
+              A.store.notices = A.store.notices || [];
+              const row = { id: existing?.id || "notice-" + Date.now(), ...payload, publisher_id: A.profile.id, publisher_name: A.profile.full_name, status: "published", published_at: new Date().toISOString(), created_at: existing?.created_at || new Date().toISOString() };
+              if (isEdit) A.store.notices = A.store.notices.map((x) => x.id === existing.id ? { ...x, ...row } : x);
+              else A.store.notices.unshift(row);
+            } else {
+              await A.invoke("notice-admin", payload);
+              await A.hydrate();
+            }
+            A.closeModal(); A.render(); toast(isEdit ? "已保存" : "已发布", "ok");
+          } catch (e) { toast(A.humanError(e), "err"); }
+        } }, isEdit ? "保存" : "发布")],
+    });
+  }
+
+  function deleteNotice(A, n) {
+    confirm(A, "删除这条内容？", `「${n.title}」删除后所有用户都不再可见，操作不可恢复。`, async () => {
+      try {
+        if (A.demo) A.store.notices = (A.store.notices || []).filter((x) => x.id !== n.id);
+        else await A.invoke("notice-admin", { action: "delete", notice_id: n.id });
+        A.render(); toast("已删除", "ok");
+      } catch (e) { toast(A.humanError(e), "err"); }
+    }, "删除");
+  }
+
+  function canSeeNotice(A, n) {
+    if (A.profile.role === "admin" || n.publisher_id === A.profile.id) return true;
+    if (n.status && n.status !== "published") return false;
+    if ((n.hidden_user_ids || []).includes(A.profile.id)) return false;
+    if (n.visible_all) return true;
+    if ((n.visible_roles || []).includes(A.profile.role)) return true;
+    if ((n.visible_user_ids || []).includes(A.profile.id)) return true;
+    return (n.visible_class_ids || []).includes(A.profile.class_id);
+  }
+
+  function noticeView(A, kind) {
+    const rows = (A.store.notices || []).filter((n) => n.kind === kind && canSeeNotice(A, n));
+    const canPublish = A.canPublishNotice(kind);
+    const title = kind === "notice" ? "公告栏" : "公示栏";
+    const sub = kind === "notice" ? "学院通知、工作安排与重要提醒" : "评优、资助、考核结果等公示内容";
+    return h("div", {},
+      page(title, sub, [
+        canPublish ? h("button", { class: "btn btn-primary", onclick: () => noticeForm(A, kind) }, kind === "notice" ? "发布公告" : "发布公示") : null,
+        A.isAdmin() ? h("button", { class: "btn btn-ghost", onclick: () => noticePublisherModal(A) }, "发布人员") : null,
+      ]),
+      rows.length ? h("div", { class: "stack" }, rows.map((n) => card(n.title, h("div", { class: "stack" },
+        h("div", { style: "white-space:pre-wrap;line-height:1.8" }, n.body),
+        h("div", { class: "small muted" }, `${noticePublisherName(A, n.publisher_id)} · ${fmtDateTime(n.published_at)} · ${recipientSummary(n)}`),
+        (A.isAdmin() || n.publisher_id === A.profile.id) && canPublish ? h("div", { class: "flex", style: "justify-content:flex-end" },
+          h("button", { class: "btn btn-sm btn-ghost", onclick: () => noticeForm(A, kind, n) }, "编辑"),
+          h("button", { class: "btn btn-sm btn-danger", onclick: () => deleteNotice(A, n) }, "删除")) : null), {
+        sub: recipientSummary(n),
+      }))) : A.empty(`暂无${title}内容`));
+  }
+
+  A.views.notice = function (A) { return noticeView(A, "notice"); };
+  A.views.publicity = function (A) { return noticeView(A, "publicity"); };
 
   /* ---------------- 异常页 ---------------- */
   A.views.forbidden = function () {
