@@ -100,9 +100,9 @@
 
   const STATUS = {
     pending: ["待审批", "warn"], approved: ["已通过", "ok"], rejected: ["已驳回", "danger"],
-    returned: ["已归还", "gray"], overdue: ["已逾期", "danger"], cancelled: ["已取消", "gray"],
-    submitted: ["待受理", "warn"], accepted: ["已受理", "info"], assigned: ["已派单", "info"],
-    repairing: ["维修中", "brand"], pending_confirm: ["待确认", "warn"], closed: ["已关闭", "ok"],
+    returned: ["已归还", "gray"], return_pending: ["归还审批中", "warn"], overdue: ["已逾期", "danger"], cancelled: ["已取消", "gray"],
+    submitted: ["待审批", "warn"], accepted: ["维修中", "brand"], assigned: ["维修中", "brand"],
+    repairing: ["维修中", "brand"], pending_confirm: ["维修完成", "ok"], closed: ["维修完成", "ok"],
     on_hold: ["已挂起", "gray"], pending_academic: ["待教务审核", "warn"],
     pending_admin: ["待管理员终审", "info"], blocked: ["冻结拦截", "danger"],
     present: ["出勤", "ok"], late: ["迟到", "warn"], early: ["早退", "warn"], early_leave: ["早退", "warn"],
@@ -843,7 +843,7 @@
           return null;
         }
       };
-      const [semester, profiles, classes, rooms, assets, roomAssets, loans, loanItems, loanSteps, repairs, repairSteps, schedules, changes, overrides, tasks, leaves, grants, notifications, notices, operationLogs, exportLogs, exportWeekly, operationWeekly, moduleDistribution] = await Promise.all([
+      const [semester, profiles, classes, rooms, assets, roomAssets, loans, loanItems, loanSteps, loanReturnSteps, repairs, repairSteps, schedules, changes, overrides, tasks, leaves, grants, notifications, notices, operationLogs, exportLogs, exportWeekly, operationWeekly, moduleDistribution] = await Promise.all([
         q("semesters", "id, name, start_date, end_date, current_week, is_current", (r) => r.eq("is_current", true).maybeSingle()),
         q("profiles", "id, login_no, full_name, role, class_id, phone, email, is_active, must_change_password"),
         q("classes", "id, name, grade, major, head_teacher_id, counselor_id", (r) => r.is("deleted_at", null).eq("is_active", true)),
@@ -853,6 +853,7 @@
         q("asset_loans", "*"),
         q("asset_loan_items", "*"),
         q("asset_loan_steps", "*"),
+        q("asset_loan_return_steps", "*"),
         q("asset_repairs", "*"),
         q("repair_approval_steps", "*"),
         q("schedules", "*", (r) => r.limit(500)),
@@ -915,6 +916,8 @@
       apply("loans", loans, (l) => {
         const steps = (loanSteps || []).filter((st) => st.loan_id === l.id).sort((a, b) => Number(a.step_no) - Number(b.step_no)).map((st) => ({ ...st, approver_name: pName(st.approver_id) }));
         const current = steps.find((st) => st.status === "pending");
+        const returnSteps = (loanReturnSteps || []).filter((st) => st.loan_id === l.id).sort((a, b) => Number(a.step_no) - Number(b.step_no)).map((st) => ({ ...st, approver_name: pName(st.approver_id) }));
+        const returnCurrent = returnSteps.find((st) => st.status === "pending");
         const items = (loanItems || []).filter((i) => i.loan_id === l.id).map((i) => ({ ...i, name: assetOf(i.asset_id)?.name || "—", available: null }));
         return {
           ...l,
@@ -929,6 +932,11 @@
           current_step_no: current?.step_no || null,
           current_approver_id: current?.approver_id || null,
           current_approver_name: current ? pName(current.approver_id) : null,
+          return_steps: returnSteps,
+          current_return_step_id: returnCurrent?.id || null,
+          current_return_step_no: returnCurrent?.step_no || null,
+          current_return_approver_id: returnCurrent?.approver_id || null,
+          current_return_approver_name: returnCurrent ? pName(returnCurrent.approver_id) : null,
         };
       });
       apply("leaves", leaves, (l) => ({ ...l, student_name: pName(l.student_id), class_name: cName(l.class_id) }));

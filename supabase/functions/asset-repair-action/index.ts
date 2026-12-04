@@ -133,6 +133,17 @@ Deno.serve((req) =>
       return ok(data, requestId);
     }
 
+    if (action === "complete") {
+      const { data: completing, error: completeError } = await db.rpc("fn_repair_complete", {
+        p_actor: profile.id,
+        p_repair_id: body.repair_id,
+        p_note: typeof body.payload?.note === "string" ? body.payload.note : null,
+        p_cost: body.payload?.cost ?? null,
+      });
+      if (completeError) throw new HttpError(422, "BUSINESS_RULE", completeError.message);
+      return ok(completing, requestId);
+    }
+
     const { data, error } = await db.rpc("fn_repair_transition", {
       p_actor: profile.id,
       p_repair_id: body.repair_id,

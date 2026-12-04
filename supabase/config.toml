@@ -98,5 +98,8 @@ verify_jwt = true
 [functions.asset-loan-request]
 verify_jwt = true
 
+[functions.asset-loan-return-step]
+verify_jwt = false
+
 [functions.asset-loan-step]
 verify_jwt = true
