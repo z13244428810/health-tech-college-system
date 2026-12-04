@@ -930,7 +930,8 @@
           { title: "", render: (x) => h("div", { class: "flex" },
             h("button", { class: "btn btn-sm btn-ghost", onclick: () => loanDetail(A, x) }, "详情"),
             canApproveLoan(A, x) ? h("button", { class: "btn btn-sm btn-primary", onclick: () => loanApprove(A, x) }, "审批") : null,
-            canReturnLoan(A, x) ? h("button", { class: "btn btn-sm btn-ghost", onclick: () => decideLoan(A, x, "returned") }, "归还") : null), width: "190px" },
+            canReturnLoan(A, x) ? h("button", { class: "btn btn-sm btn-ghost", onclick: () => decideLoan(A, x, "returned") }, "归还") : null,
+            canDeleteReturnedLoan(A, x) ? h("button", { class: "btn btn-sm btn-danger", onclick: () => deleteReturnedLoan(A, x) }, "删除") : null), width: "230px" },
         ], rows, { empty: "没有借出记录" })));
   };
 
@@ -942,6 +943,21 @@
   }
   function canReturnLoan(A, x) {
     return ["approved", "overdue"].includes(x.status) && (A.isAdmin() || x.applicant_id === A.profile.id);
+  }
+  function canDeleteReturnedLoan(A, x) {
+    return A.isAdmin() && x.status === "returned";
+  }
+
+  function deleteReturnedLoan(A, x) {
+    confirm(A, "删除已归还的借出记录？", `「${x.loan_no}」已归还完成，删除后将从借出与归还列表及审批历史中移除；已恢复的资产库存不受影响。`, () => {
+      A.action({
+        fn: "asset-loan-decide",
+        body: { action: "delete", loan_id: x.id },
+        demo: () => { A.store.loans = A.store.loans.filter((v) => v.id !== x.id); },
+        action: "删除", module: "借出", detail: `${x.loan_no} 已归还记录`,
+        success: "已删除该条已归还借出记录",
+      });
+    }, "删除");
   }
 
   function loanDetail(A, x) {
@@ -982,7 +998,8 @@
           x.status === "returned" ? h("div", { class: "tl-item" }, h("b", {}, "归还入库 · 恢复分布"), h("div", { class: "tl-meta" }, fmtDateTime(x.returned_at) || "已归还")) : null)),
       [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "关闭"),
         canApproveLoan(A, x) ? h("button", { class: "btn btn-primary", onclick: () => loanApprove(A, x) }, "审批") : null,
-        canReturnLoan(A, x) ? h("button", { class: "btn btn-primary", onclick: () => decideLoan(A, x, "returned") }, "归还") : null]);
+        canReturnLoan(A, x) ? h("button", { class: "btn btn-primary", onclick: () => decideLoan(A, x, "returned") }, "归还") : null,
+        canDeleteReturnedLoan(A, x) ? h("button", { class: "btn btn-danger", onclick: () => deleteReturnedLoan(A, x) }, "删除记录") : null]);
   }
 
   function loanApprove(A, x) {
