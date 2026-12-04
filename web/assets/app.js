@@ -843,7 +843,7 @@
           return null;
         }
       };
-      const [semester, profiles, classes, rooms, assets, roomAssets, loans, loanItems, loanSteps, repairs, schedules, changes, overrides, tasks, leaves, grants, notifications, notices, operationLogs, exportLogs, exportWeekly, operationWeekly, moduleDistribution] = await Promise.all([
+      const [semester, profiles, classes, rooms, assets, roomAssets, loans, loanItems, loanSteps, repairs, repairSteps, schedules, changes, overrides, tasks, leaves, grants, notifications, notices, operationLogs, exportLogs, exportWeekly, operationWeekly, moduleDistribution] = await Promise.all([
         q("semesters", "id, name, start_date, end_date, current_week, is_current", (r) => r.eq("is_current", true).maybeSingle()),
         q("profiles", "id, login_no, full_name, role, class_id, phone, email, is_active, must_change_password"),
         q("classes", "id, name, grade, major, head_teacher_id, counselor_id", (r) => r.is("deleted_at", null).eq("is_active", true)),
@@ -854,6 +854,7 @@
         q("asset_loan_items", "*"),
         q("asset_loan_steps", "*"),
         q("asset_repairs", "*"),
+        q("repair_approval_steps", "*"),
         q("schedules", "*", (r) => r.limit(500)),
         q("schedule_changes", "*"),
         q("teaching_tasks", "*"),
@@ -879,7 +880,25 @@
       apply("rooms", rooms);
       apply("assets", assets);
       apply("roomAssets", roomAssets);
-      apply("repairs", repairs);
+      apply("repairs", repairs, (r) => {
+        const pName0 = (id) => (profiles || []).find((x) => x.id === id)?.full_name || "—";
+        const pLogin0 = (id) => (profiles || []).find((x) => x.id === id)?.login_no || "—";
+        const room0 = (rooms || []).find((x) => x.id === r.room_id);
+        const steps = (repairSteps || []).filter((st) => st.repair_id === r.id).sort((a, b) => Number(a.step_no) - Number(b.step_no)).map((st) => ({ ...st, approver_name: pName0(st.approver_id) }));
+        const current = steps.find((st) => st.status === "pending");
+        return {
+          ...r,
+          reporter_name: pName0(r.reporter_id),
+          reporter_no: pLogin0(r.reporter_id),
+          room_name: room0 ? `${room0.code} ${room0.name}` : "—",
+          assignee_name: r.assignee_id ? pName0(r.assignee_id) : null,
+          steps,
+          current_step_id: current?.id || null,
+          current_step_no: current?.step_no || null,
+          current_approver_id: current?.approver_id || null,
+          current_approver_name: current ? pName0(current.approver_id) : null,
+        };
+      });
       apply("schedules", schedules, (row) => ({
         ...row,
         teacher_name: row.teacher_id ? pName(row.teacher_id) : "未指定教师",

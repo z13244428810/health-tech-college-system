@@ -1192,26 +1192,159 @@
   };
 
   function repairDetail(A, x) {
-    const st = A.store;
     const events = x.events || [
       { at: x.created_at, text: `提交报修 · ${x.reporter_name}`, by: x.reporter_name },
-      ...(x.assignee_name ? [{ at: x.created_at, text: `派单给 ${x.assignee_name}`, by: "姜阳" }] : []),
+      ...(x.assignee_name ? [{ at: x.created_at, text: `派单给 ${x.assignee_name}`, by: "管理员" }] : []),
       ...(x.status === "pending_confirm" || x.status === "closed" ? [{ at: x.sla_due_at, text: "维修完成，提交确认", by: x.assignee_name }] : []),
       ...(x.status === "closed" ? [{ at: x.sla_due_at, text: "报修人确认关闭", by: x.reporter_name }] : []),
     ];
+    const steps = x.steps || [];
+    const stepTable = steps.length
+      ? table([
+          { title: "步骤", render: (s) => `第 ${s.step_no} 步` },
+          { title: "审批人", render: (s) => `${s.approver_name || "—"}${s.step_no === x.current_step_no ? "（当前）" : ""}` },
+          { title: "状态", render: (s) => b(s.status) },
+          { title: "意见 / 时间", render: (s) => h("div", { class: "small" }, h("div", {}, s.note || "—"), h("div", { class: "muted" }, s.decided_at ? fmtDateTime(s.decided_at) : "等待处理")) },
+          { title: "", render: (s) => A.isAdmin() && x.status === "submitted" && s.status === "pending" ? h("div", { class: "flex" },
+            h("button", { class: "btn btn-sm btn-ghost", onclick: () => repairStepForm(A, x, "assign", s) }, "改派"),
+            h("button", { class: "btn btn-sm btn-ghost", onclick: () => removeRepairStep(A, x, s) }, "删除")) : null },
+        ], steps)
+      : h("p", { class: "small muted" }, "尚未指定审批人；管理员可以直接受理，也可以先设置审批人和审批顺序。");
+
     const adminActions = [];
-    if (x.status === "submitted" && A.canOperate("repairs")) adminActions.push(h("button", { class: "btn btn-primary btn-sm", onclick: () => repairMove(A, x, "accepted", "受理") }, "受理"));
+    if (x.status === "submitted" && A.canOperate("repairs")) adminActions.push(h("button", { class: "btn btn-primary btn-sm", onclick: () => repairMove(A, x, "accepted", "受理") }, "直接受理"));
     if (["accepted", "assigned"].includes(x.status) && A.canOperate("repairs")) adminActions.push(h("button", { class: "btn btn-ghost btn-sm", onclick: () => repairMove(A, x, "repairing", "开始维修") }, "开始维修"));
-    if (x.status === "repairing") adminActions.push(h("button", { class: "btn btn-primary btn-sm", onclick: () => repairMove(A, x, "pending_confirm", "完成待确认") }, "提交完成"));
+    if (x.status === "repairing" && A.canOperate("repairs")) adminActions.push(h("button", { class: "btn btn-primary btn-sm", onclick: () => repairMove(A, x, "pending_confirm", "完成待确认") }, "提交完成"));
     if (x.status === "pending_confirm" && A.canOperate("repairs")) adminActions.push(h("button", { class: "btn btn-primary btn-sm", onclick: () => repairMove(A, x, "closed", "确认关闭") }, "确认并评价"));
     if (!["closed", "rejected"].includes(x.status) && A.canOperate("repairs")) adminActions.push(h("button", { class: "btn btn-ghost btn-sm", onclick: () => repairMove(A, x, "on_hold", "挂起") }, "挂起"));
+
     openDetail(A, `报修 ${x.repair_no}`,
       h("div", { class: "stack" },
-        detailGrid([["报修物品", x.item_name], ["资产编号", x.asset_code || "未关联"], ["所在房间", x.room_name], ["报修人", x.reporter_name], ["联系电话", x.phone || "138****0001"], ["故障类型", x.fault_type], ["紧急程度", b(x.urgency)], ["SLA 截止", fmtDateTime(x.sla_due_at)], ["维修负责人", x.assignee_name || "未指定"], ["维修费用", x.cost == null ? "未记录" : money(x.cost)], ["状态", b(x.status)], ["满意度", x.satisfaction ? `${x.satisfaction} / 5` : "待评价"]]),
-        h("div", {}, h("label", { class: "small muted" }, "故障描述"), h("p", { style: "margin:4px 0 0" }, x.description)),
+        detailGrid([["报修物品", x.item_name], ["资产编号", x.asset_code || "未关联"], ["所在房间", x.room_name], ["报修人", `${x.reporter_name || "—"}${x.reporter_no && x.reporter_no !== "—" ? ` · ${x.reporter_no}` : ""}`], ["联系电话", x.contact_phone || "未填写"], ["故障类型", x.fault_type || "未填写"], ["紧急程度", b(x.urgency)], ["SLA 截止", fmtDateTime(x.sla_due_at)], ["维修负责人", x.assignee_name || "未指定"], ["维修费用", x.cost == null ? "未记录" : money(x.cost)], ["状态", b(x.status)], ["满意度", x.satisfaction ? `${x.satisfaction} / 5` : "待评价"]]),
+        h("div", {}, h("label", { class: "small muted" }, "故障描述"), h("p", { style: "margin:4px 0 0" }, x.description || "—")),
         h("div", { class: "flex small muted" }, `附件 ${x.attachments || 0} 个 · 仅记录处理过程`),
-        h("div", { class: "timeline" }, events.map((e) => h("div", { class: "tl-item" }, h("b", {}, e.text), h("div", { class: "tl-meta" }, `${fmtDateTime(e.at)} · ${e.by || ""}`))))),
-      [...adminActions, h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "关闭")]);
+        h("div", { class: "card" },
+          h("div", { class: "flex-between" }, h("b", {}, "审批流程"), A.isAdmin() && x.status === "submitted" ? h("button", { class: "btn btn-sm btn-ghost", onclick: () => repairStepForm(A, x, "add") }, "指定审批人") : null),
+          h("p", { class: "small muted" }, "管理员可以按顺序追加、改派或删除未处理的审批步骤；全部通过后自动进入“已受理”，管理员也可以直接受理并跳过剩余步骤。"),
+          stepTable),
+        h("div", { class: "timeline" },
+          h("div", { class: "tl-item" }, h("b", {}, "提交报修"), h("div", { class: "tl-meta" }, fmtDateTime(x.created_at))),
+          ...steps.filter((s) => s.status === "approved" || s.status === "rejected").map((s) => h("div", { class: "tl-item" },
+            h("b", {}, `第 ${s.step_no} 步 ${s.status === "approved" ? "通过" : "驳回"} · ${s.approver_name}`),
+            h("div", { class: "tl-meta" }, s.note || fmtDateTime(s.decided_at)))),
+          ...(steps.length ? [] : events.map((e) => h("div", { class: "tl-item" },
+            h("b", {}, e.text), h("div", { class: "tl-meta" }, `${fmtDateTime(e.at)} · ${e.by || ""}`)))))),
+      [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "关闭"),
+        ...adminActions,
+        canApproveRepairStep(A, x) ? h("button", { class: "btn btn-primary", onclick: () => repairApprove(A, x) }, "审批") : null,
+        A.isAdmin() ? h("button", { class: "btn btn-danger", onclick: () => deleteRepair(A, x) }, "删除记录") : null]);
+  }
+
+  function canApproveRepairStep(A, x) {
+    return !A.isAdmin() && x.status === "submitted" && x.current_step_id && x.current_approver_id === A.profile.id;
+  }
+
+  function repairApprove(A, x) {
+    if (!A.demo && !isRealUuid(x.id)) return toast("这条报修是旧版本本地记录，未写入后台。请刷新页面后重新提交。", "err");
+    const note = h("textarea", { class: "textarea", placeholder: "审批意见；驳回时必填" });
+    const submit = async (approve) => {
+      if (!approve && !note.value.trim()) return toast("驳回必须填写理由", "err");
+      const ok = await A.action({
+        fn: "asset-repair-action",
+        body: { repair_id: x.id, step_id: x.current_step_id, action: approve ? "step_approve" : "step_reject", note: note.value.trim() },
+        demo: () => {
+          x.steps = (x.steps || []).map((s) => s.id === x.current_step_id ? { ...s, status: approve ? "approved" : "rejected", note: note.value.trim(), decided_at: new Date().toISOString() } : s);
+          if (approve) {
+            const next = (x.steps || []).find((s) => s.status === "pending");
+            if (next) { x.current_step_id = next.id; x.current_step_no = next.step_no; x.current_approver_id = next.approver_id; x.current_approver_name = next.approver_name; }
+            else { x.status = "accepted"; x.current_step_id = null; x.current_step_no = null; x.current_approver_id = null; }
+          } else {
+            x.status = "rejected";
+            x.steps = (x.steps || []).map((s) => s.status === "pending" ? { ...s, status: "skipped", note: "流程已驳回", decided_at: new Date().toISOString() } : s);
+            x.current_step_id = null; x.current_step_no = null; x.current_approver_id = null;
+          }
+        },
+        action: approve ? "通过" : "驳回", module: "报修", detail: x.repair_no,
+        success: approve ? "已通过当前审批" : "报修申请已驳回",
+      });
+      if (ok) A.closeModal();
+    };
+    A.modal({
+      title: `审批报修 ${x.repair_no}`, width: "620px",
+      body: h("div", { class: "stack" },
+        h("div", { class: "alert info" }, h("span", { class: "a-ico" }, "ⓘ"), h("div", {}, `您是第 ${x.current_step_no} 步指定审批人；通过后进入下一步，最后一步通过后报修自动受理。`)),
+        detailGrid([["报修物品", x.item_name], ["房间", x.room_name], ["报修人", x.reporter_name], ["故障描述", x.description || "—"]]),
+        h("div", { class: "field" }, h("label", {}, "审批意见"), note)),
+      footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "取消"),
+        h("button", { class: "btn btn-danger", onclick: () => submit(false) }, "驳回"),
+        h("button", { class: "btn btn-primary", onclick: () => submit(true) }, "通过本步")],
+    });
+  }
+
+  function repairStepForm(A, x, mode, step) {
+    const users = (A.store.users || []).filter((u) => u.is_active && ["admin", "academic", "teacher"].includes(u.role));
+    if (!users.length) return toast("暂无可指定的审批人", "err");
+    const selected = step?.approver_id || "";
+    const sel = h("select", { class: "select" }, selectOptions(users.map((u) => ({ value: u.id, label: `${u.full_name}（${ROLE_NAME(u.role)} · ${u.login_no}）` })), selected, "选择审批人"));
+    const note = h("input", { class: "input", placeholder: "步骤说明（可选）" });
+    const title = mode === "add" ? "指定报修审批人" : "改派审批人";
+    const onSave = async () => {
+      if (!sel.value) return toast("请选择审批人", "err");
+      const body = mode === "add"
+        ? { action: "step_add", repair_id: x.id, approver_id: sel.value, note: note.value.trim() }
+        : { action: "step_assign", step_id: step.id, approver_id: sel.value };
+      const ok = await A.action({
+        fn: "asset-repair-action", body,
+        demo: () => {
+          if (mode === "add") {
+            x.steps = [...(x.steps || []), { id: "step-" + Date.now(), step_no: (x.steps || []).length + 1, approver_id: sel.value, approver_name: users.find((u) => u.id === sel.value)?.full_name, status: "pending", note: note.value.trim() }];
+            if (!x.current_step_id) { x.current_step_id = x.steps[x.steps.length - 1].id; x.current_step_no = x.steps[x.steps.length - 1].step_no; x.current_approver_id = sel.value; x.current_approver_name = users.find((u) => u.id === sel.value)?.full_name; }
+          } else {
+            step.approver_id = sel.value;
+            step.approver_name = users.find((u) => u.id === sel.value)?.full_name;
+          }
+        },
+        action: mode === "add" ? "指定审批人" : "改派审批人", module: "报修", detail: x.repair_no,
+        success: mode === "add" ? "已指定审批人" : "已改派审批人",
+      });
+      if (ok) {
+        A.closeModal();
+        const nx = A.store.repairs.find((v) => v.id === x.id);
+        if (nx) repairDetail(A, nx);
+      }
+    };
+    A.modal({
+      title, width: "520px",
+      body: h("div", { class: "stack" },
+        h("p", { class: "small muted" }, "每个步骤按顺序审批；被指定人会在报修页面看到该单，全部通过后自动受理。"),
+        field("审批人", sel), mode === "add" ? field("步骤说明", note) : null),
+      footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "取消"),
+        h("button", { class: "btn btn-primary", onclick: onSave }, "保存")],
+    });
+  }
+
+  function removeRepairStep(A, x, step) {
+    confirm(A, "删除审批步骤", `确认删除第 ${step.step_no} 步（${step.approver_name || "指定审批人"}）？`, async () => {
+      const ok = await A.action({
+        fn: "asset-repair-action", body: { action: "step_remove", step_id: step.id },
+        demo: () => { x.steps = (x.steps || []).filter((s) => s.id !== step.id); },
+        action: "删除步骤", module: "报修", detail: x.repair_no, success: "已删除审批步骤",
+      });
+      if (ok) { A.closeModal(); const nx = A.store.repairs.find((v) => v.id === x.id); if (nx) repairDetail(A, nx); }
+    }, "删除");
+  }
+
+  function deleteRepair(A, x) {
+    confirm(A, "删除报修记录", `确认删除报修「${x.repair_no}」？该报修单的审批流程和处理记录将一并移除，资产库存不受影响，删除操作会保留日志。`, async () => {
+      const ok = await A.action({
+        fn: "asset-repair-action",
+        body: { repair_id: x.id, action: "delete" },
+        demo: () => { A.store.repairs = A.store.repairs.filter((v) => v.id !== x.id); },
+        action: "删除", module: "报修", detail: `${x.repair_no} ${x.item_name}`,
+        success: "已删除该条报修记录",
+      });
+      if (ok) A.closeModal();
+    }, "删除");
   }
 
   function repairMove(A, x, status, label) {
@@ -1239,12 +1372,34 @@
       body: h("div", { class: "stack" }, A.alert("可先报修后补录台账；图片/视频附件在生产环境上传至 attachments 私有桶。", "info"),
         field("报修物品", item), field("资产编号（可选）", code), field("所在房间", room), field("故障类型", fault), field("故障描述", desc), field("紧急程度", urgent)),
       footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "取消"),
-        h("button", { class: "btn btn-primary", onclick: () => {
+        h("button", { class: "btn btn-primary", onclick: async () => {
           if (!item.value.trim() || !room.value || !desc.value.trim()) return toast("物品、房间、故障描述必填", "err");
           const r = A.store.rooms.find((x) => x.id === room.value);
-          A.store.repairs.unshift({ id: "rep-" + Date.now(), repair_no: "W" + Date.now(), reporter_id: A.profile.id, reporter_name: A.profile.full_name, room_id: r.id, room_name: `${r.code} ${r.name}`, item_name: item.value.trim(), asset_code: code.value.trim(), fault_type: fault.value, description: desc.value.trim(), urgency: urgent.value, status: "submitted", assignee_name: null, sla_due_at: new Date(Date.now() + (urgent.value === "urgent" ? 24 : 72) * 3600000).toISOString(), cost: null, attachments: 0, created_at: new Date().toISOString() });
-          A.demoLog("提交", "报修", item.value);
-          A.closeModal(); A.render(); toast("报修已提交，等待受理", "ok");
+          const ok = await A.action({
+            fn: "asset-repair-action",
+            body: {
+              action: "create",
+              payload: {
+                room_id: room.value, item_name: item.value.trim(), asset_code: code.value.trim(),
+                fault_type: fault.value, description: desc.value.trim(), urgency: urgent.value,
+              },
+            },
+            demo: () => {
+              A.store.repairs.unshift({
+                id: "rep-" + Date.now(), repair_no: "W" + Date.now(), reporter_id: A.profile.id,
+                reporter_name: A.profile.full_name, reporter_no: A.profile.login_no,
+                room_id: r.id, room_name: `${r.code} ${r.name}`, item_name: item.value.trim(),
+                asset_code: code.value.trim(), fault_type: fault.value, description: desc.value.trim(),
+                urgency: urgent.value, status: "submitted", assignee_id: null, assignee_name: null,
+                sla_due_at: new Date(Date.now() + (urgent.value === "urgent" ? 24 : 72) * 3600000).toISOString(),
+                cost: null, attachments: 0, created_at: new Date().toISOString(),
+                steps: [], current_step_id: null, current_step_no: null, current_approver_id: null,
+              });
+            },
+            action: "提交", module: "报修", detail: item.value.trim(),
+            success: "报修已提交，等待审批受理",
+          });
+          if (ok) A.closeModal();
         } }, "提交")],
     });
   }
