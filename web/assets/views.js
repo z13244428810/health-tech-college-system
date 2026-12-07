@@ -1925,7 +1925,7 @@
       title: "导入课表（带周次）", width: "760px",
       body: h("div", { class: "stack" },
         A.alert("支持两种格式：①CSV 模板一行一门课；②Excel 周课表（周一…周日为列）。可直接识别表格标题中的班级，以及“付慧慧[实验]”这种写在课程下方的教师姓名；同一格多门课会拆分。标题中的班级不存在时导入会自动建班；教师账号暂未建时先保留姓名，课表仍可使用，后续再补账号。", "info"),
-        h("div", { class: "flex" }, h("button", { class: "btn btn-ghost", onclick: () => downloadCsv("课表导入模板.csv", ["学期", "周次", "星期", "节次", "开始时间", "结束时间", "班级", "课程", "教师工号", "教室"], []) }, "下载模板"),
+        h("div", { class: "flex" }, h("button", { class: "btn btn-ghost", onclick: () => downloadScheduleTemplate(A) }, "下载模板"),
           h("label", { class: "btn btn-ghost" }, "选择 Excel / CSV", file)),
         field("表格标题未识别班级时，统一指定", defaultClass),
         field("表格未写教师时，统一指定（可留空，之后补）", defaultTeacher),

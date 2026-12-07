@@ -858,6 +858,7 @@
         q("repair_approval_steps", "*"),
         q("schedules", "*", (r) => r.limit(500)),
         q("schedule_changes", "*"),
+        q("schedule_overrides", "*"),
         q("teaching_tasks", "*"),
         q("leave_requests", "*", (r) => r.order("created_at", { ascending: false }).limit(200)),
         q("upload_grants", "*"),
@@ -900,6 +901,9 @@
           current_approver_name: current ? pName0(current.approver_id) : null,
         };
       });
+      const pName = (id) => (profiles || []).find((x) => x.id === id)?.full_name || "—";
+      const pLogin = (id) => (profiles || []).find((x) => x.id === id)?.login_no || "—";
+      const cName = (id) => (classes || []).find((x) => x.id === id)?.name || "—";
       apply("schedules", schedules, (row) => ({
         ...row,
         teacher_name: row.teacher_id ? pName(row.teacher_id) : (row.teacher_text || "未指定教师"),
@@ -908,9 +912,6 @@
       apply("changes", changes);
       apply("overrides", overrides);
       apply("tasks", tasks);
-      const pName = (id) => (profiles || []).find((x) => x.id === id)?.full_name || "—";
-      const pLogin = (id) => (profiles || []).find((x) => x.id === id)?.login_no || "—";
-      const cName = (id) => (classes || []).find((x) => x.id === id)?.name || "—";
       const roomOf = (id) => (rooms || []).find((x) => x.id === id);
       const assetOf = (id) => (assets || []).find((x) => x.id === id);
       apply("loans", loans, (l) => {
