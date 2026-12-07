@@ -1731,7 +1731,7 @@
 
   // 周课表格：同一星期单元格里可能有多门课（不同周次/节次），
   // 按单元格内的“周次”标记切成多个课表条目，而不是把整格当成一门课。
-  function parseScheduleGrid(A, matrix, defaultTeacherId) {
+  function parseScheduleGrid(A, matrix, defaultTeacherId, defaultClassId) {
     const rows = [], errors = [];
     const weekdayNo = (v) => {
       const t = String(v || "").trim();
@@ -1746,7 +1746,7 @@
       matrix[i].forEach((cell, j) => { const n = weekdayNo(cell); if (n) cols[n] = j; });
       if (Object.keys(cols).length >= 2) { headerIdx = i; dayCols = cols; break; }
     }
-    if (headerIdx < 0) return { rows: [], errors: [{ row_no: 0, error: "未识别到星期列，请使用“星期一…”表头，或改用 CSV 模板" }] };
+    if (headerIdx < 0) return { rows: [], errors: [{ row_no: 0, error: "未识别到星期列，请使用“星期一…”或“周一…”表头" }] };
     const firstDayCol = Math.min(...Object.values(dayCols));
     const periodTimes = { "1-2": ["08:00", "09:40"], "3-4": ["10:00", "11:40"], "5-6": ["13:30", "15:10"], "7-8": ["15:30", "17:10"], "9-10": ["18:00", "19:40"] };
     const parseW = (v) => {
@@ -1755,16 +1755,27 @@
       const out = [];
       t.split(/[,，、;；]/).forEach((part) => {
         const m = part.match(/^([0-9]+)\s*[-~至]\s*([0-9]+)$/);
-        if (m) { const a = Number(m[1]), b = Number(m[2]); if (a >= 1 && b <= 20 && b >= a) out.push([a, b]); return; }
+        if (m) { const a = Number(m[1]), b = Number(m[2]); if (a >= 1 && b <= 30 && b >= a) out.push([a, b]); return; }
         const n = Number(part);
-        if (Number.isInteger(n) && n >= 1 && n <= 20) out.push([n, n]);
+        if (Number.isInteger(n) && n >= 1 && n <= 30) out.push([n, n]);
       });
       return out.length ? out : null;
     };
     const teacherText = (block) => {
-      const m = block.match(/(?:任课教师|授课教师|教师)\s*[:：]?\s*([^\s\[\]（）()]+)/);
-      return m ? m[1] : "";
+      const explicit = block.match(/(?:任课教师|授课教师|教师)\s*[:：]?\s*([^\s\[\]（）()]+)/);
+      if (explicit) return explicit[1];
+      // 周课表常见写法：“付慧慧[实验]”“吴迪[理论]”，姓名直接跟在课程下一行。
+      const inline = block.match(/(?:^|\n)\s*([\u4e00-\u9fa5·]{2,12})\s*[\[（(](理论|实验|实践|实训)[\]）)]/);
+      return inline ? inline[1] : "";
     };
+    const topText = matrix.slice(0, headerIdx).map((r) => r.map((x) => String(x || "")).join(" ")).join(" ").trim();
+    const knownClasses = A.store.classes.slice().sort((a, b) => String(b.name).length - String(a.name).length);
+    const titleKnown = knownClasses.find((c) => topText.includes(c.name));
+    const titleToken = topText.split(/\s+/).find((t) => /^[\u4e00-\u9fa5]{2,14}\d{2,4}(?:班)?$/.test(t)) || "";
+    const fallbackClass = defaultClassId ? A.store.classes.find((c) => c.id === defaultClassId) : null;
+    const inferredClass = titleKnown || fallbackClass;
+    const inferredClassName = inferredClass?.name || titleToken || "";
+
     matrix.slice(headerIdx + 1).forEach((r, idx) => {
       const rowNo = headerIdx + idx + 2;
       const label = r.slice(0, firstDayCol).map((x) => String(x || "")).join(" ");
@@ -1775,20 +1786,22 @@
         const wd = Number(key);
         const cell = String(r[dayCols[key]] || "").replace(/\r/g, "").trim();
         if (!cell) return;
-        // 以 [4-18周] / [16-18周] 这类标记为切点，每段是一段完整课程。
+        // 先按空行切：这张表同一格里两门课之间就是空行；没有空行时再按 [x-y周] 切分。
+        const blankBlocks = cell.split(/\n\s*\n+/).map((x) => x.trim()).filter(Boolean);
         const marks = [...cell.matchAll(/\[\s*[0-9]+(?:\s*[-~至]\s*[0-9]+)?(?:\s*[,，、]\s*[0-9]+(?:\s*[-~至]\s*[0-9]+)?)*\s*周\s*\]/g)];
         const blocks = [];
-        if (marks.length) {
+        if (blankBlocks.length > 1) {
+          blocks.push(...blankBlocks);
+        } else if (marks.length) {
           let from = 0;
           for (const m of marks) { blocks.push(cell.slice(from, m.index + m[0].length)); from = m.index + m[0].length; }
           const tail = cell.slice(from).trim();
           if (tail) {
-            // “[16-18周][5-6节]”切在周次标记后，剩下的节次标记要补回上一段。
             if (blocks.length && /^[\[\]\d\s\-~至节]+$/.test(tail)) blocks[blocks.length - 1] += tail;
             else blocks.push(tail);
           }
         } else {
-          blocks.push(...cell.split(/\n\s*\n+/).filter(Boolean));
+          blocks.push(...blankBlocks);
         }
         blocks.filter(Boolean).forEach((block) => {
           const lines = block.split(/\n/).map((x) => x.trim()).filter(Boolean);
@@ -1804,33 +1817,49 @@
             return [t, `${String(h + 2).padStart(2, "0")}:${String(mi).padStart(2, "0")}`];
           })();
           if (!period || !times) { errors.push({ row_no: rowNo, error: `未识别节次：${lines.join(" / ")}` }); return; }
-          const cls = A.store.classes.slice().sort((a, b) => String(b.name).length - String(a.name).length).find((c) => block.includes(c.name));
-          if (!cls) { errors.push({ row_no: rowNo, error: `班级不存在：${lines.join(" / ")}` }); return; }
-          const roomLine = lines.find((l) => /(教学楼|实训楼|实验楼|实训室|实验室|机房|体育馆|教室|会议室|报告厅|基地|车间)/.test(l));
-          const room = roomLine ? roomLine.replace(/\[[^\]]*\]/g, "").trim() : "";
+          const blockClass = knownClasses.find((c) => block.includes(c.name));
+          const cls = blockClass || inferredClass;
+          const className = cls?.name || inferredClassName;
+          if (!cls && !className) { errors.push({ row_no: rowNo, error: `未识别班级：请在表格标题写明班级，或在上方选择班级` }); return; }
+          const roomLine = lines.find((l) => /(教学楼|实训楼|实验楼|实训室|实验室|机房|体育馆|体育场|操场|教室|会议室|报告厅|基地|车间)/.test(l));
+          const room = roomLine ? roomLine.replace(/\[[^\]]*\]/g, "").replace(/（[^）]*）/g, "").trim() : "";
           const isMeta = (l) => /[\[（(]?\s*\d+\s*人\s*[\]）)]?/.test(l)
             || /[\[\s]*\d+\s*[-~至]\s*\d+\s*周/.test(l)
-            || /[\[\s]*\d+\s*[-~至]\s*\d+\s*节/.test(l);
-          const course = lines.find((l) => !isMeta(l) && !/(教学楼|实训楼|实验楼|实训室|实验室|机房|体育馆|教室|会议室|报告厅)/.test(l) && !/(任课教师|授课教师|教师)/.test(l) && !/^\[(理论|实践|实验|实训)\]$/.test(l)) || "";
+            || /[\[\s]*\d+\s*[-~至]\s*\d+\s*节/.test(l)
+            || /^[\[（(]\s*(理论|实践|实验|实训)\s*[\]）)]$/.test(l)
+            || /(任课教师|授课教师|教师)/.test(l)
+            || /^[\u4e00-\u9fa5·]{2,12}\s*[\[（(](理论|实验|实践|实训)[\]）)]$/.test(l)
+            || (className && l === className);
+          const isRoom = (l) => /(教学楼|实训楼|实验楼|实训室|实验室|机房|体育馆|体育场|操场|教室|会议室|报告厅|基地|车间)/.test(l);
+          const course = lines.find((l) => !isMeta(l) && !isRoom(l)) || "";
           if (!course) { errors.push({ row_no: rowNo, error: `未识别课程：${lines.join(" / ")}` }); return; }
           const tName = teacherText(block);
           const teacher = A.store.users.find((u) => u.login_no === tName) || A.store.users.find((u) => u.full_name === tName);
-          const teacherId = teacher?.id || defaultTeacherId || null;
-          if (tName && !teacher) { errors.push({ row_no: rowNo, error: `教师不存在：${tName}` }); return; }
+          const teacherId = teacher?.id || (!tName ? defaultTeacherId : null) || null;
           we.forEach(([ws, wEnd]) => rows.push({
-            class_id: cls.id, teacher_id: teacherId, course_name: course, room_text: room,
+            class_id: cls?.id || null, class_name: className,
+            teacher_id: teacherId, teacher_text: tName || null,
+            course_name: course, room_text: room,
             weekday: wd, start_time: times[0], end_time: times[1], weeks_start: ws, weeks_end: wEnd,
           }));
         });
       });
     });
-    return { rows, errors };
+    const seen = new Set();
+    const unique = rows.filter((r) => {
+      const k = [r.class_id || r.class_name, r.teacher_id || r.teacher_text || "", r.course_name, r.weekday, r.start_time, r.end_time, r.weeks_start, r.weeks_end].join("|");
+      if (seen.has(k)) return false;
+      seen.add(k); return true;
+    });
+    return { rows: unique, errors };
   }
 
   function importSchedule(A) {
     let gridMatrix = null;
     const defaultTeacher = h("select", { class: "select", id: "schedule-default-teacher" },
-      selectOptions(A.store.users.filter((u) => u.role === "teacher").map((u) => ({ value: u.id, label: `${u.full_name} · ${u.login_no}` })), "", "未指定教师（可后补）"));
+      selectOptions(A.store.users.filter((u) => u.role === "teacher").map((u) => ({ value: u.id, label: `${u.full_name} · ${u.login_no}` })), "", "未指定教师（保留姓名，可后补账号）"));
+    const defaultClass = h("select", { class: "select", id: "schedule-default-class" },
+      selectOptions(A.store.classes.map((c) => ({ value: c.id, label: c.name })), "", "按表格标题识别班级"));
     const textarea = h("textarea", { class: "textarea", id: "schedule-import", placeholder: "学期,周次,星期,节次,开始时间,结束时间,班级,课程,教师工号,教室\n2026-2027-1,1-18,1,1-2,08:00,09:40,2025级护理1班,基础护理学,T2026001,A101" });
     const file = h("input", { type: "file", accept: ".csv,.xlsx,.xls,text/csv", class: "hidden", onchange: async (e) => {
       const f = e.target.files && e.target.files[0]; if (!f) return;
@@ -1860,22 +1889,28 @@
     A.modal({
       title: "导入课表（带周次）", width: "760px",
       body: h("div", { class: "stack" },
-        A.alert("支持两种格式：①CSV 模板一行一门课；②Excel 周课表格（星期一…星期日为列），同一格内“[4-18周][1-2节]”和“[16-18周][5-6节]”会拆成两条。周次最多 20 周；系统按“同学期 + 同星期 + 时间重叠 + 周次重叠”检查班级、教师、教室冲突。", "info"),
+        A.alert("支持两种格式：①CSV 模板一行一门课；②Excel 周课表（周一…周日为列）。可直接识别表格标题中的班级，以及“付慧慧[实验]”这种写在课程下方的教师姓名；同一格多门课会拆分。标题中的班级不存在时导入会自动建班；教师账号暂未建时先保留姓名，课表仍可使用，后续再补账号。", "info"),
         h("div", { class: "flex" }, h("button", { class: "btn btn-ghost", onclick: () => downloadCsv("课表导入模板.csv", ["学期", "周次", "星期", "节次", "开始时间", "结束时间", "班级", "课程", "教师工号", "教室"], []) }, "下载模板"),
           h("label", { class: "btn btn-ghost" }, "选择 Excel / CSV", file)),
-        field("周课表格未写教师时，统一指定（可留空，之后补）", defaultTeacher),
+        field("表格标题未识别班级时，统一指定", defaultClass),
+        field("表格未写教师时，统一指定（可留空，之后补）", defaultTeacher),
         textarea),
       footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "取消"),
         h("button", { class: "btn btn-primary", onclick: async () => {
           const matrix = textarea.__gridMatrix || gridMatrix;
-          const parsed = matrix ? parseScheduleGrid(A, matrix, defaultTeacher.value) : parseScheduleRows(A, textarea.value);
+          const parsed = matrix ? parseScheduleGrid(A, matrix, defaultTeacher.value, defaultClass.value) : parseScheduleRows(A, textarea.value);
           if (!parsed.rows.length) return toast(parsed.errors[0]?.error || "没有可导入的有效行", "err");
           try {
             if (A.demo) {
               parsed.rows.forEach((r, i) => {
-                const cls = A.store.classes.find((c) => c.id === r.class_id);
+                let cls = A.store.classes.find((c) => c.id === r.class_id)
+                  || A.store.classes.find((c) => c.name === r.class_name);
+                if (!cls && r.class_name) {
+                  cls = { id: "cls-auto-" + Date.now(), name: r.class_name, total_qty: 0, total_value: 0 };
+                  A.store.classes.push(cls);
+                }
                 const teacher = A.store.users.find((u) => u.id === r.teacher_id);
-                A.store.schedules.push({ id: "sch-" + Date.now() + i, ...r, class_name: cls?.name, teacher_name: teacher?.full_name, semester_id: A.currentSemesterId });
+                A.store.schedules.push({ id: "sch-" + Date.now() + i, ...r, class_id: cls?.id || null, class_name: cls?.name || r.class_name, teacher_name: teacher?.full_name || r.teacher_text || "未指定教师", semester_id: A.currentSemesterId });
               });
               A.closeModal(); A.render();
               if (parsed.errors.length) {
@@ -1913,7 +1948,7 @@
       String(s.end_time || "").slice(0, 5),
       cName(s.class_id),
       s.course_name,
-      pName(s.teacher_id)?.login_no || "",
+      pName(s.teacher_id)?.login_no || s.teacher_name || s.teacher_text || "",
       s.room_text || "",
     ]);
 

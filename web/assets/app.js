@@ -902,7 +902,7 @@
       });
       apply("schedules", schedules, (row) => ({
         ...row,
-        teacher_name: row.teacher_id ? pName(row.teacher_id) : "未指定教师",
+        teacher_name: row.teacher_id ? pName(row.teacher_id) : (row.teacher_text || "未指定教师"),
         class_name: cName(row.class_id),
       }));
       apply("changes", changes);
