@@ -2735,6 +2735,7 @@
 
   /* ---------------- 证书管理（仅管理员） ---------------- */
   const CERT_TYPES = [["training_hours", "培训学时证书"], ["skill_level", "技能等级培训证书"]];
+  const CERT_LEVELS = ["初级", "中级", "高级", "技师", "高级技师", "一级", "二级", "三级", "四级", "五级"];
 
   function certTypeName(type) {
     return (CERT_TYPES.find(([k]) => k === type) || [type, type])[1];
@@ -2760,10 +2761,12 @@
     const validCount = typeRows.filter((x) => x.status !== "revoked").length;
     return h("div", {},
       page("证书管理", "管理员录入、修改、删除证书；公众只能按姓名 + 身份证号 + 证书编号查询", [
+        h("button", { class: "btn btn-ghost", onclick: () => importCertificates(A, ui.type) }, "导入证书"),
+        h("button", { class: "btn btn-ghost", onclick: () => exportCertificates(A) }, "导出证书库"),
         h("a", { class: "btn btn-ghost", href: "certificate.html", target: "_blank", rel: "noopener" }, "打开查询页"),
         h("button", { class: "btn btn-primary", onclick: () => certificateEditor(A, ui.type, null) }, `新增${certTypeName(ui.type)}`),
       ]),
-      A.alert("证书查询系统是公开页面，不会展示证书库列表；只有姓名、身份证号、证书编号三项完全匹配才会显示证书，查不到即表示未录入。", "info"),
+      A.alert("证书查询系统是公开页面，不会展示证书库列表；只有姓名、身份证号、证书编号三项完全匹配才会显示证书，查不到即表示未录入。证书记录支持 Excel 批量导入、导出；技能等级可选择初级、中级、高级、技师、高级技师，也可选择一级至五级。", "info"),
       h("div", { class: "grid grid-4" },
         stat("证书总数", all.length, "▣"),
         stat(certTypeName(ui.type), typeRows.length, "◫"),
@@ -2811,6 +2814,281 @@
     }, "删除");
   }
 
+  const CERT_IMPORT_HEADERS = ["证书类型", "姓名", "身份证号", "证书编号", "证书名称", "培训学时", "技能等级", "发证机构", "发证日期", "有效期至", "状态", "备注"];
+  const CERT_HEADER_MAP = {
+    cert_type: ["证书类型", "类型"],
+    holder_name: ["姓名", "持有人", "持证人"],
+    id_no: ["身份证号", "身份证", "证件号"],
+    cert_no: ["证书编号", "证书号", "编号"],
+    title: ["证书名称", "培训项目", "项目名称", "证书"],
+    hours: ["培训学时", "学时"],
+    level: ["技能等级", "等级"],
+    issuer: ["发证机构", "发证单位"],
+    issue_date: ["发证日期", "认定日期", "颁发日期"],
+    valid_until: ["有效期至", "有效期", "截止日期"],
+    status: ["状态"],
+    remark: ["备注", "说明"],
+  };
+
+  function certTypeFromText(value, fallback) {
+    const text = String(value || "").trim().toLowerCase();
+    if (!text) return fallback || "";
+    if (["培训学时证书", "培训学时", "学时证书", "training_hours"].includes(text)) return "training_hours";
+    if (["技能等级培训证书", "技能等级证书", "技能等级", "skill_level"].includes(text)) return "skill_level";
+    return "";
+  }
+
+  function certStatusFromText(value) {
+    const text = String(value || "").trim().toLowerCase();
+    if (!text) return "valid";
+    if (["已撤销", "撤销", "失效", "revoked"].includes(text)) return "revoked";
+    if (["有效", "正常", "valid"].includes(text)) return "valid";
+    return "";
+  }
+
+  function certDateValue(value) {
+    const text = String(value || "").trim();
+    if (!text) return { ok: true, value: null };
+    let m = text.match(/^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})/);
+    if (m) {
+      const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+      const dt = new Date(y, mo - 1, d);
+      if (dt.getFullYear() === y && dt.getMonth() === mo - 1 && dt.getDate() === d) {
+        return { ok: true, value: `${y}-${String(mo).padStart(2, "0")}-${String(d).padStart(2, "0")}` };
+      }
+    }
+    const dt = new Date(text);
+    if (!Number.isNaN(dt.getTime())) {
+      return { ok: true, value: `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}` };
+    }
+    return { ok: false, value: null };
+  }
+
+  function parseCertificateRows(matrix, defaultType) {
+    const rows = [];
+    const errors = [];
+    const seen = new Map();
+    if (!matrix || !matrix.length) return { rows, errors: [{ row_no: 0, error: "表格为空" }] };
+    let hasHeader = false;
+    let map = {};
+    for (let i = 0; i < Math.min(3, matrix.length); i++) {
+      const raw = matrix[i].map((x) => String(x || "").trim());
+      const found = {};
+      for (const [key, aliases] of Object.entries(CERT_HEADER_MAP)) {
+        const idx = raw.findIndex((cell) => aliases.some((a) => cell === a));
+        if (idx >= 0) found[key] = idx;
+      }
+      if (found.holder_name >= 0 && found.cert_no >= 0) {
+        hasHeader = true; map = found;
+        // 跳过表头行
+        for (let j = i + 1; j < matrix.length; j++) {
+          const rawRow = matrix[j].map((x) => String(x ?? "").trim());
+          if (!rawRow.some((x) => x !== "")) continue;
+          const get = (key) => map[key] >= 0 ? String(rawRow[map[key]] ?? "").trim() : "";
+          const rowNo = j + 1;
+          const type = certTypeFromText(get("cert_type"), defaultType);
+          if (!type) { errors.push({ row_no: rowNo, error: `证书类型不认识：${get("cert_type") || "空"}` }); continue; }
+          const holder_name = get("holder_name").replace(/\s+/g, " ");
+          const id_no = get("id_no").toUpperCase();
+          const cert_no = get("cert_no").toUpperCase();
+          const title = get("title");
+          if (!holder_name) { errors.push({ row_no: rowNo, error: "姓名为空" }); continue; }
+          if (!/^[0-9A-Za-z]{6,30}$/.test(id_no)) { errors.push({ row_no: rowNo, error: "身份证号格式不正确" }); continue; }
+          if (!/^[0-9A-Za-z-]{3,60}$/.test(cert_no)) { errors.push({ row_no: rowNo, error: "证书编号格式不正确" }); continue; }
+          if (!title) { errors.push({ row_no: rowNo, error: "证书名称为空" }); continue; }
+          let hours = null;
+          if (type === "training_hours") {
+            const hRaw = get("hours");
+            hours = hRaw ? Number(hRaw) : NaN;
+            if (!Number.isFinite(hours) || hours <= 0) { errors.push({ row_no: rowNo, error: "培训学时需为大于 0 的数字" }); continue; }
+          }
+          let level = null;
+          if (type === "skill_level") {
+            level = get("level");
+            if (!CERT_LEVELS.includes(level)) { errors.push({ row_no: rowNo, error: `技能等级不支持：${level || "空"}（可选：${CERT_LEVELS.join("、")}）` }); continue; }
+          }
+          const issue = certDateValue(get("issue_date"));
+          if (!issue.ok) { errors.push({ row_no: rowNo, error: "发证日期格式不正确" }); continue; }
+          const valid = certDateValue(get("valid_until"));
+          if (!valid.ok) { errors.push({ row_no: rowNo, error: "有效期格式不正确" }); continue; }
+          const status = certStatusFromText(get("status"));
+          if (!status) { errors.push({ row_no: rowNo, error: `状态只能是有效/已撤销：${get("status")}` }); continue; }
+          const key = `${type}|${cert_no}`;
+          if (seen.has(key)) { errors.push({ row_no: rowNo, error: `表格内证书编号重复（与第 ${seen.get(key)} 行）` }); continue; }
+          seen.set(key, rowNo);
+          rows.push({
+            cert_type: type, holder_name, id_no, cert_no, title,
+            hours: type === "training_hours" ? hours : null,
+            level: type === "skill_level" ? level : null,
+            issuer: get("issuer") || null,
+            issue_date: issue.value,
+            valid_until: valid.value,
+            remark: get("remark") || null,
+            status,
+          });
+        }
+        return { rows, errors };
+      }
+    }
+    if (!hasHeader) return { rows, errors: [{ row_no: 0, error: "表头缺少“姓名”和“证书编号”，请下载模板后填写" }] };
+    return { rows, errors };
+  }
+
+  function certificateImportStatus(matrix, defaultType, sourceName) {
+    const parsed = parseCertificateRows(matrix, defaultType);
+    return h("div", { class: "small", style: "line-height:1.8" },
+      h("span", {}, sourceName ? `已读取 ${sourceName}：` : "已识别："),
+      h("b", { style: "color:#0d9488" }, `可导入 ${parsed.rows.length} 条`),
+      parsed.errors.length ? h("span", { style: "color:#dc2626" }, `，异常 ${parsed.errors.length} 行（异常行不会导入）`) : h("span", { class: "muted" }, "，格式检查通过"),
+      parsed.errors.length ? h("div", { class: "muted" }, parsed.errors.slice(0, 4).map((e) => `第 ${e.row_no} 行：${e.error}`).join("；")) : null);
+  }
+
+  async function downloadCertificateTemplate(A, defaultType) {
+    try {
+      const mod = await import("https://cdn.jsdelivr.net/npm/xlsx@0.18.5/+esm");
+      const XLSX = mod.default || mod;
+      const wb = XLSX.utils.book_new();
+      const ws = XLSX.utils.aoa_to_sheet([CERT_IMPORT_HEADERS]);
+      ws["!cols"] = [18, 12, 22, 18, 26, 10, 12, 20, 13, 13, 10, 24].map((wch) => ({ wch }));
+      XLSX.utils.book_append_sheet(wb, ws, "证书导入模板");
+      const demo = XLSX.utils.aoa_to_sheet([
+        CERT_IMPORT_HEADERS,
+        ["培训学时证书", "张敏", "210102199001011234", "PX-2026-001", "健康管理师继续教育培训", 24, "", "长春健康职业学院健康科技学院", "2026-11-01", "2029-10-31", "有效", "示例行，导入前可删除"],
+        ["技能等级培训证书", "李强", "210102198802022345", "DJ-2026-001", "健康管理师（三级）", "", "三级", "长春健康职业学院健康科技学院", "2026-10-20", "", "有效", "示例行，导入前可删除"],
+      ]);
+      demo["!cols"] = [18, 12, 22, 18, 26, 10, 12, 20, 13, 13, 10, 24].map((wch) => ({ wch }));
+      XLSX.utils.book_append_sheet(wb, demo, "填写示例");
+      XLSX.writeFile(wb, "证书导入模板.xlsx", { compression: true });
+      toast("已下载证书导入模板：第一张填数据，第二张看示例", "ok");
+    } catch (e) {
+      downloadCsv("证书导入模板.csv", CERT_IMPORT_HEADERS, [
+        ["培训学时证书", "张敏", "210102199001011234", "PX-2026-001", "健康管理师继续教育培训", "24", "", "长春健康职业学院健康科技学院", "2026-11-01", "2029-10-31", "有效", ""],
+        ["技能等级培训证书", "李强", "210102198802022345", "DJ-2026-001", "健康管理师（三级）", "", "三级", "长春健康职业学院健康科技学院", "2026-10-20", "", "有效", ""],
+      ]);
+      toast("Excel 组件加载失败，已下载 CSV 模板", "warn");
+    }
+  }
+
+  function importCertificates(A, defaultType) {
+    let matrix = null;
+    const status = h("div", { class: "small muted" }, "请选择 Excel / CSV 文件，或直接粘贴表格内容。");
+    const textarea = h("textarea", { class: "textarea", id: "cert-import", placeholder: `${CERT_IMPORT_HEADERS.join(",")}\n培训学时证书,张敏,210102199001011234,PX-2026-001,健康管理师继续教育培训,24,,健康科技学院,2026-11-01,2029-10-31,有效,` });
+    const file = h("input", { type: "file", accept: ".csv,.xlsx,.xls,text/csv", class: "hidden", onchange: async (e) => {
+      const f = e.target.files && e.target.files[0]; if (!f) return;
+      status.replaceChildren(h("div", { class: "small muted" }, `正在读取 ${f.name}…`));
+      try {
+        if (/\.(xlsx|xls)$/i.test(f.name)) {
+          const mod = await import("https://cdn.jsdelivr.net/npm/xlsx@0.18.5/+esm");
+          const XLSX = mod.default || mod;
+          const wb = XLSX.read(await f.arrayBuffer(), { type: "array" });
+          const sheet = wb.Sheets[wb.SheetNames[0]];
+          matrix = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: false, defval: "" });
+          textarea.value = XLSX.utils.sheet_to_csv(sheet);
+        } else {
+          textarea.value = await f.text();
+          matrix = parseCsv(textarea.value);
+        }
+        status.replaceChildren(certificateImportStatus(matrix, defaultType, f.name));
+        toast(`已读取 ${f.name}`, "ok");
+      } catch (err) {
+        status.replaceChildren(h("div", { class: "small", style: "color:#dc2626" }, "文件解析失败，请确认是 Excel 或 CSV 表格"));
+      }
+    } });
+    textarea.addEventListener("input", () => {
+      matrix = parseCsv(textarea.value);
+      status.replaceChildren(certificateImportStatus(matrix, defaultType, ""));
+    });
+    A.modal({
+      title: "批量导入证书", width: "860px",
+      body: h("div", { class: "stack" },
+        A.alert(`支持 Excel / CSV。证书类型可写“培训学时证书”或“技能等级培训证书”；不写类型时按当前模块（${certTypeName(defaultType)}）导入。技能等级可选：${CERT_LEVELS.join("、")}。同一类型下证书编号已存在的行会跳过，不覆盖原记录。`, "info"),
+        h("div", { class: "flex" }, h("button", { class: "btn btn-ghost", onclick: () => downloadCertificateTemplate(A, defaultType) }, "下载模板"),
+          h("label", { class: "btn btn-ghost" }, "选择 Excel / CSV", file)),
+        textarea, status),
+      footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "取消"),
+        h("button", { class: "btn btn-primary", onclick: async (e) => {
+          const btn = e.currentTarget; const parsed = parseCertificateRows(matrix || parseCsv(textarea.value), defaultType);
+          if (!parsed.rows.length && !parsed.errors.length) return toast("没有可导入的数据", "err");
+          btn.disabled = true; btn.textContent = "导入中…";
+          try {
+            let imported = 0, skipped = 0;
+            if (A.demo) {
+              A.store.certificates = A.store.certificates || [];
+              for (const row of parsed.rows) {
+                const exist = A.store.certificates.find((x) => x.cert_type === row.cert_type && x.cert_no === row.cert_no);
+                if (exist) { skipped++; continue; }
+                A.store.certificates.unshift({ ...row, id: "cert-" + Date.now() + imported, created_at: new Date().toISOString() });
+                imported++;
+              }
+            } else {
+              const certNos = [...new Set(parsed.rows.map((r) => r.cert_no))];
+              const { data: existing, error: qErr } = await A.client.from("certificates").select("cert_type,cert_no").in("cert_no", certNos);
+              if (qErr) throw qErr;
+              const existKeys = new Set((existing || []).map((x) => `${x.cert_type}|${x.cert_no}`));
+              const newRows = [];
+              for (const row of parsed.rows) {
+                if (existKeys.has(`${row.cert_type}|${row.cert_no}`)) { skipped++; continue; }
+                newRows.push({ ...row, created_by: A.profile.id, created_at: new Date().toISOString(), updated_at: new Date().toISOString() });
+              }
+              if (newRows.length) {
+                const { error } = await A.client.from("certificates").insert(newRows);
+                if (error) throw error;
+                imported = newRows.length;
+              }
+              await A.hydrate();
+            }
+            A.closeModal();
+            A.render();
+            A.toast(`导入完成：新增 ${imported} 条${skipped ? `，跳过已存在 ${skipped} 条` : ""}${parsed.errors.length ? `，失败 ${parsed.errors.length} 行` : ""}`, imported ? "ok" : "warn");
+            if (parsed.errors.length) {
+              A.modal({ title: "证书导入结果", width: "720px",
+                body: h("div", { class: "stack" },
+                  A.alert(`新增 ${imported} 条，跳过已存在 ${skipped} 条，失败 ${parsed.errors.length} 行。`, imported ? "ok" : "warn"),
+                  table([{ title: "行号", key: "row_no" }, { title: "原因", key: "error" }], parsed.errors)),
+                footer: [h("button", { class: "btn btn-primary", onclick: () => A.closeModal() }, "知道了")] });
+            }
+          } catch (err) {
+            btn.disabled = false; btn.textContent = "开始导入";
+            A.toast(A.humanError(err), "err");
+          }
+        } }, "开始导入")],
+    });
+  }
+
+  async function exportCertificates(A) {
+    const all = A.store.certificates || [];
+    if (!all.length) return A.toast("证书库暂无数据，先录入或导入证书", "warn");
+    const rowsFor = (type) => all.filter((x) => x.cert_type === type).map((x) => [
+      certTypeName(x.cert_type), x.holder_name, x.id_no, x.cert_no, x.title,
+      x.cert_type === "training_hours" ? (x.hours ?? "") : "",
+      x.cert_type === "skill_level" ? (x.level || "") : "",
+      x.issuer || "", String(x.issue_date || "").slice(0, 10), String(x.valid_until || "").slice(0, 10),
+      x.status === "revoked" ? "已撤销" : "有效", x.remark || "",
+    ]);
+    try {
+      const mod = await import("https://cdn.jsdelivr.net/npm/xlsx@0.18.5/+esm");
+      const XLSX = mod.default || mod;
+      const wb = XLSX.utils.book_new();
+      for (const [type, label] of CERT_TYPES) {
+        const data = [CERT_IMPORT_HEADERS, ...rowsFor(type)];
+        const ws = XLSX.utils.aoa_to_sheet(data);
+        ws["!cols"] = [18, 12, 22, 18, 26, 10, 12, 20, 13, 13, 10, 24].map((wch) => ({ wch }));
+        XLSX.utils.book_append_sheet(wb, ws, label);
+      }
+      const filename = `证书库_${new Date().toISOString().slice(0, 10)}.xlsx`;
+      XLSX.writeFile(wb, filename, { compression: true });
+      A.toast(`已导出 ${all.length} 条证书`, "ok");
+    } catch (e) {
+      downloadCsv(`证书库_${new Date().toISOString().slice(0, 10)}.csv`, CERT_IMPORT_HEADERS,
+        all.map((x) => [certTypeName(x.cert_type), x.holder_name, x.id_no, x.cert_no, x.title,
+          x.cert_type === "training_hours" ? (x.hours ?? "") : "",
+          x.cert_type === "skill_level" ? (x.level || "") : "",
+          x.issuer || "", String(x.issue_date || "").slice(0, 10), String(x.valid_until || "").slice(0, 10),
+          x.status === "revoked" ? "已撤销" : "有效", x.remark || ""]));
+      A.toast("Excel 组件加载失败，已导出 CSV", "warn");
+    }
+  }
+
   function certificateEditor(A, type, item) {
     const draft = item ? { ...item } : { cert_type: type, status: "valid" };
     const name = h("input", { class: "input", value: draft.holder_name || "", placeholder: "证书持有人姓名" });
@@ -2818,7 +3096,7 @@
     const certNo = h("input", { class: "input", value: draft.cert_no || "", placeholder: "证书编号", maxlength: "60" });
     const title = h("input", { class: "input", value: draft.title || "", placeholder: type === "training_hours" ? "如：2026 年健康管理师继续教育" : "如：健康管理师（三级）" });
     const hours = type === "training_hours" ? h("input", { class: "input", type: "number", min: "0", step: "0.5", value: draft.hours ?? "", placeholder: "如 24" }) : null;
-    const level = type === "skill_level" ? h("select", { class: "select" }, selectOptions(["初级", "中级", "高级", "技师", "高级技师"], draft.level || "", "请选择技能等级")) : null;
+    const level = type === "skill_level" ? h("select", { class: "select" }, selectOptions(CERT_LEVELS, draft.level || "", "请选择技能等级")) : null;
     const issuer = h("input", { class: "input", value: draft.issuer || "", placeholder: "发证机构" });
     const issueDate = h("input", { class: "input", type: "date", value: String(draft.issue_date || "").slice(0, 10) });
     const validUntil = h("input", { class: "input", type: "date", value: String(draft.valid_until || "").slice(0, 10) });
