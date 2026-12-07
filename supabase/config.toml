@@ -92,6 +92,9 @@ verify_jwt = true
 [functions.log-admin]
 verify_jwt = true
 
+[functions.cert-query]
+verify_jwt = false
+
 [functions.cron-maintenance]
 verify_jwt = true
 

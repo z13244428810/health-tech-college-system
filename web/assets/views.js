@@ -2732,6 +2732,167 @@
     toast("已导出任务", "ok");
   }
 
+
+  /* ---------------- 证书管理（仅管理员） ---------------- */
+  const CERT_TYPES = [["training_hours", "培训学时证书"], ["skill_level", "技能等级培训证书"]];
+
+  function certTypeName(type) {
+    return (CERT_TYPES.find(([k]) => k === type) || [type, type])[1];
+  }
+
+  function maskIdNo(v) {
+    const text = String(v || "");
+    if (!text) return "—";
+    return text.length > 8 ? `${text.slice(0, 4)}**********${text.slice(-4)}` : `${text.slice(0, 2)}****${text.slice(-2)}`;
+  }
+
+  A.views.certificates = function (A) {
+    if (!A.isAdmin()) return A.views.forbidden ? A.views.forbidden(A) : h("div", {}, "无权访问");
+    const st = A.store;
+    A.ui.certs = A.ui.certs || { type: "training_hours", q: "" };
+    const ui = A.ui.certs;
+    if (!CERT_TYPES.some(([k]) => k === ui.type)) ui.type = "training_hours";
+    const all = st.certificates || [];
+    const q = ui.q.toLowerCase();
+    const rows = all.filter((x) => x.cert_type === ui.type
+      && (!q || `${x.holder_name}${x.id_no}${x.cert_no}${x.title}`.toLowerCase().includes(q)));
+    const typeRows = all.filter((x) => x.cert_type === ui.type);
+    const validCount = typeRows.filter((x) => x.status !== "revoked").length;
+    return h("div", {},
+      page("证书管理", "管理员录入、修改、删除证书；公众只能按姓名 + 身份证号 + 证书编号查询", [
+        h("a", { class: "btn btn-ghost", href: "certificate.html", target: "_blank", rel: "noopener" }, "打开查询页"),
+        h("button", { class: "btn btn-primary", onclick: () => certificateEditor(A, ui.type, null) }, `新增${certTypeName(ui.type)}`),
+      ]),
+      A.alert("证书查询系统是公开页面，不会展示证书库列表；只有姓名、身份证号、证书编号三项完全匹配才会显示证书，查不到即表示未录入。", "info"),
+      h("div", { class: "grid grid-4" },
+        stat("证书总数", all.length, "▣"),
+        stat(certTypeName(ui.type), typeRows.length, "◫"),
+        stat("有效证书", validCount, "✓"),
+        stat("已撤销", typeRows.length - validCount, "✕", "撤销后仍可查询，会标注已撤销", "info")),
+      h("div", { class: "card mt-16" },
+        h("div", { class: "card-head" },
+          h("div", { class: "flex" }, CERT_TYPES.map(([key, label]) => h("button", {
+            class: "btn btn-sm " + (ui.type === key ? "btn-primary" : "btn-ghost"),
+            onclick: () => { ui.type = key; ui.q = ""; A.render(); },
+          }, label))),
+          h("span", { class: "sub" }, `当前 ${rows.length} 条`)),
+        filterBar(A, [
+          h("input", { class: "input search", placeholder: "搜索姓名 / 身份证号 / 证书编号", value: ui.q, onchange: (e) => { ui.q = e.target.value.trim(); A.render(); } }),
+          h("span", { class: "spacer" }),
+          h("span", { class: "small muted" }, "身份证号已脱敏展示"),
+        ]),
+        table([
+          { title: "姓名", render: (x) => h("b", {}, x.holder_name) },
+          { title: "身份证号", render: (x) => h("span", { class: "mono small" }, maskIdNo(x.id_no)) },
+          { title: "证书编号", render: (x) => h("span", { class: "mono small" }, x.cert_no) },
+          { title: "证书名称", key: "title" },
+          { title: ui.type === "training_hours" ? "学时" : "等级", render: (x) => ui.type === "training_hours" ? (x.hours != null ? `${x.hours} 学时` : "—") : (x.level || "—") },
+          { title: "发证日期", render: (x) => fmtDate(x.issue_date) },
+          { title: "状态", render: (x) => b(x.status === "revoked" ? "inactive" : "active", x.status === "revoked" ? "已撤销" : "有效") },
+          { title: "", width: "150px", render: (x) => h("div", { class: "flex" },
+            h("button", { class: "btn btn-sm btn-ghost", onclick: () => certificateEditor(A, x.cert_type, x) }, "编辑"),
+            h("button", { class: "btn btn-sm btn-danger", onclick: () => deleteCertificate(A, x) }, "删除")) },
+        ], rows, { empty: `暂无${certTypeName(ui.type)}，点右上角新增` })));
+  };
+
+  async function deleteCertificate(A, item) {
+    confirm(A, "删除这条证书记录？", `将删除 ${item.holder_name} 的「${item.title}」（证书编号 ${item.cert_no}），删除后公众查询将查不到。`, async () => {
+      try {
+        if (A.demo) {
+          A.store.certificates = (A.store.certificates || []).filter((x) => x.id !== item.id);
+        } else {
+          const { error } = await A.client.from("certificates").delete().eq("id", item.id);
+          if (error) throw error;
+          await A.hydrate();
+        }
+        A.render();
+        A.toast("证书已删除", "ok");
+      } catch (e) { A.toast(A.humanError(e), "err"); }
+    }, "删除");
+  }
+
+  function certificateEditor(A, type, item) {
+    const draft = item ? { ...item } : { cert_type: type, status: "valid" };
+    const name = h("input", { class: "input", value: draft.holder_name || "", placeholder: "证书持有人姓名" });
+    const idNo = h("input", { class: "input", value: draft.id_no || "", placeholder: "身份证号", maxlength: "30" });
+    const certNo = h("input", { class: "input", value: draft.cert_no || "", placeholder: "证书编号", maxlength: "60" });
+    const title = h("input", { class: "input", value: draft.title || "", placeholder: type === "training_hours" ? "如：2026 年健康管理师继续教育" : "如：健康管理师（三级）" });
+    const hours = type === "training_hours" ? h("input", { class: "input", type: "number", min: "0", step: "0.5", value: draft.hours ?? "", placeholder: "如 24" }) : null;
+    const level = type === "skill_level" ? h("select", { class: "select" }, selectOptions(["初级", "中级", "高级", "技师", "高级技师"], draft.level || "", "请选择技能等级")) : null;
+    const issuer = h("input", { class: "input", value: draft.issuer || "", placeholder: "发证机构" });
+    const issueDate = h("input", { class: "input", type: "date", value: String(draft.issue_date || "").slice(0, 10) });
+    const validUntil = h("input", { class: "input", type: "date", value: String(draft.valid_until || "").slice(0, 10) });
+    const remark = h("textarea", { class: "input", rows: "3", style: "height:auto;padding:10px 13px", placeholder: "备注（选填）" }, draft.remark || "");
+    const status = h("select", { class: "select" }, [
+      h("option", { value: "valid", selected: draft.status !== "revoked" }, "有效"),
+      h("option", { value: "revoked", selected: draft.status === "revoked" }, "已撤销"),
+    ]);
+    const save = h("button", { class: "btn btn-primary" }, "保存");
+    save.addEventListener("click", async () => {
+      const payload = {
+        cert_type: type,
+        holder_name: name.value.trim(),
+        id_no: idNo.value.trim().toUpperCase(),
+        cert_no: certNo.value.trim().toUpperCase(),
+        title: title.value.trim(),
+        hours: type === "training_hours" ? Number(hours.value) : null,
+        level: type === "skill_level" ? (level.value || null) : null,
+        issuer: issuer.value.trim() || null,
+        issue_date: issueDate.value || null,
+        valid_until: validUntil.value || null,
+        remark: remark.value.trim() || null,
+        status: status.value,
+      };
+      if (!payload.holder_name) return A.toast("请填写姓名", "err");
+      if (!/^[0-9A-Za-z]{6,30}$/.test(payload.id_no)) return A.toast("请填写正确的身份证号", "err");
+      if (!/^[0-9A-Za-z-]{3,60}$/.test(payload.cert_no)) return A.toast("请填写正确的证书编号", "err");
+      if (!payload.title) return A.toast("请填写证书名称", "err");
+      if (type === "training_hours" && (!Number.isFinite(payload.hours) || payload.hours <= 0)) return A.toast("请填写大于 0 的培训学时", "err");
+      if (type === "skill_level" && !payload.level) return A.toast("请选择技能等级", "err");
+      save.disabled = true;
+      save.textContent = "保存中…";
+      try {
+        if (A.demo) {
+          if (!A.store.certificates) A.store.certificates = [];
+          if (item) Object.assign(item, payload);
+          else A.store.certificates.unshift({ ...payload, id: "cert-" + Date.now(), created_at: new Date().toISOString() });
+        } else {
+          const now = new Date().toISOString();
+          if (item) {
+            const { error } = await A.client.from("certificates").update({ ...payload, updated_at: now }).eq("id", item.id);
+            if (error) throw error;
+          } else {
+            const { error } = await A.client.from("certificates").insert({ ...payload, created_by: A.profile.id, created_at: now, updated_at: now });
+            if (error) throw error;
+          }
+          await A.hydrate();
+        }
+        A.closeModal();
+        A.render();
+        A.toast(item ? "证书已更新" : "证书已保存", "ok");
+      } catch (e) {
+        save.disabled = false;
+        save.textContent = "保存";
+        A.toast(e?.code === "23505" || String(e?.message || "").includes("duplicate") ? "证书编号已存在，请核对后再保存" : A.humanError(e), "err");
+      }
+    });
+    A.modal({
+      title: `${item ? "编辑" : "新增"} · ${certTypeName(type)}`,
+      width: "760px",
+      body: h("div", { class: "stack" },
+        A.alert("姓名、身份证号、证书编号是公众查询的三项必填条件，三者必须与证书保持一致；保存后立即生效。", "info"),
+        h("div", { class: "grid grid-2" },
+          field("姓名", name), field("身份证号", idNo),
+          field("证书编号", certNo), field("证书名称", title),
+          type === "training_hours" ? field("培训学时", hours) : field("技能等级", level),
+          field("发证机构", issuer),
+          field("发证日期", issueDate), field("有效期至", validUntil)),
+        field("状态", status),
+        field("备注", remark)),
+      footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "取消"), save],
+    });
+  }
+
   /* ---------------- 用户 ---------------- */
   A.views.users = function (A) {
     const st = A.store;

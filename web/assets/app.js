@@ -20,7 +20,7 @@
 
   const ASSIGNABLE_PAGES = ["dashboard", "assets", "rooms", "loans", "repairs", "schedule", "changes", "attendance", "leave", "tasks", "stats", "logs", "notifications", "notice", "publicity"];
   const ACCESS = {
-    admin: ["dashboard", "assets", "rooms", "loans", "repairs", "schedule", "changes", "attendance", "leave", "tasks", "users", "stats", "logs", "notifications", "notice", "publicity", "settings"],
+    admin: ["dashboard", "assets", "rooms", "loans", "repairs", "schedule", "changes", "attendance", "leave", "tasks", "users", "certificates", "stats", "logs", "notifications", "notice", "publicity", "settings"],
     academic: ["dashboard", "assets", "rooms", "loans", "repairs", "schedule", "changes", "attendance", "leave", "tasks", "stats", "logs", "notifications", "notice", "publicity"],
     teacher: ["dashboard", "assets", "rooms", "loans", "repairs", "schedule", "changes", "attendance", "leave", "tasks", "stats", "notifications", "notice", "publicity"],
     counselor: ["dashboard", "leave", "attendance", "loans", "notifications", "notice", "publicity"],
@@ -72,6 +72,7 @@
     {
       title: "系统", items: [
         { id: "users", label: "用户与权限", icon: "♜" },
+        { id: "certificates", label: "证书管理", icon: "▣" },
         { id: "settings", label: "系统设置", icon: "⚙" },
       ],
     },
@@ -89,6 +90,7 @@
     leave: ["请假审批", "通过后自动记为准假"],
     tasks: ["工作任务", "时间节点与完成状态"],
     users: ["用户与权限", "角色与批量导入"],
+    certificates: ["证书管理", "培训学时证书 · 技能等级培训证书"],
     stats: ["信息统计", "导出与业务操作聚合"],
     logs: ["操作日志", "审计留痕 6 个月"],
     settings: ["系统设置", "站点标题、Logo 与 SLA"],
@@ -895,7 +897,7 @@
           return null;
         }
       };
-      const [semester, profiles, classes, rooms, assets, roomAssets, loans, loanItems, loanSteps, loanReturnSteps, repairs, repairSteps, schedules, changes, overrides, tasks, leaves, grants, notifications, notices, operationLogs, exportLogs, exportWeekly, operationWeekly, moduleDistribution] = await Promise.all([
+      const [semester, profiles, classes, rooms, assets, roomAssets, loans, loanItems, loanSteps, loanReturnSteps, repairs, repairSteps, schedules, changes, overrides, tasks, leaves, grants, notifications, notices, operationLogs, exportLogs, exportWeekly, operationWeekly, moduleDistribution, certificates] = await Promise.all([
         q("semesters", "id, name, start_date, end_date, current_week, is_current", (r) => r.eq("is_current", true).maybeSingle()),
         q("profiles", "id, login_no, full_name, role, class_id, phone, email, is_active, must_change_password"),
         q("classes", "id, name, grade, major, head_teacher_id, counselor_id", (r) => r.is("deleted_at", null).eq("is_active", true)),
@@ -921,6 +923,7 @@
         q("v_export_stats_weekly", "*", (r) => r.order("week_start", { ascending: false }).limit(200)),
         q("v_operation_stats_weekly", "*", (r) => r.order("week_start", { ascending: false }).limit(500)),
         q("v_export_module_distribution", "*"),
+        q("certificates", "*", (r) => r.order("created_at", { ascending: false }).limit(500)),
       ]);
       const apply = (key, data, mapper) => {
         // 真实模式必须用服务端结果覆盖本地 mock，即使结果为空
@@ -931,6 +934,7 @@
       this.currentSemester = semester || { id: this.currentSemesterId, name: this.currentSemesterName, start_date: "2026-09-01", end_date: "2027-01-15" };
       apply("users", profiles);
       apply("classes", classes);
+      apply("certificates", certificates);
       apply("rooms", rooms);
       apply("assets", assets);
       apply("roomAssets", roomAssets);
