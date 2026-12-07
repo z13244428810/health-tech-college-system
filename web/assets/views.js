@@ -1592,7 +1592,7 @@
 
     return h("div", {},
       page("课表", "学期隔离；调窜课审批期间按“班级 + 教师”冻结", [
-        A.canOperate("schedule") ? h("button", { class: "btn btn-ghost", onclick: () => downloadCsv("课表导入模板.csv", ["学期", "周次", "星期", "节次", "开始时间", "结束时间", "班级", "课程", "教师工号", "教室"], []) }, "下载模板") : null,
+        A.canOperate("schedule") ? h("button", { class: "btn btn-ghost", onclick: () => downloadScheduleTemplate(A) }, "下载模板") : null,
         A.canOperate("schedule") ? h("button", { class: "btn btn-ghost", onclick: () => importSchedule(A) }, "导入课表") : null,
         A.isAdmin() && A.canOperate("schedule") ? h("button", { class: "btn btn-danger btn-ghost", onclick: () => clearSemesterSchedules(A) }, "清空当前学期") : null,
         A.isStudent() ? null : h("button", { class: "btn btn-ghost", onclick: () => exportSchedule(A) }, "导出 Excel"),
@@ -1876,6 +1876,16 @@
       seen.add(k); return true;
     });
     return { rows: unique, errors };
+  }
+
+  function downloadScheduleTemplate(A) {
+    const a = document.createElement("a");
+    a.href = "assets/templates/schedule-template.xlsx";
+    a.download = "课表导入模板_按班级周课表.xlsx";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    toast("模板已下载：按图片格式填写第一张“课程表”，第二张是填写示例", "ok");
   }
 
   function importSchedule(A) {
