@@ -26,7 +26,7 @@
     <main class="main">
       <section class="hero">
         <h1>证明查询</h1>
-        <p>选择证明类型，输入本人姓名、身份证号和证明编号。三项信息必须与学院证明库完全一致；证明库中没有的信息将无法查询。</p>
+        <p>选择证明类型，输入本人姓名和身份证号。两项信息必须与学院证明库完全一致；证明库中没有的信息将无法查询。</p>
       </section>
 
       <div class="tabs" role="tablist" aria-label="证明类型">
@@ -53,15 +53,11 @@
               <label for="id-no">身份证号</label>
               <input class="input" id="id-no" name="id_no" placeholder="请输入证件号码" maxlength="30" />
             </div>
-            <div class="field">
-              <label for="cert-no">证明编号</label>
-              <input class="input" id="cert-no" name="cert_no" placeholder="请输入证明编号" maxlength="60" />
-            </div>
           </div>
           <div class="actions">
             <button class="btn btn-primary" id="query-btn" type="submit">查询证明</button>
             <button class="btn btn-ghost" id="reset-btn" type="button">清空</button>
-            <span class="hint">身份证号、证明编号不区分大小写</span>
+            <span class="hint">身份证号不区分大小写</span>
           </div>
           <div class="msg" id="msg" role="alert"></div>
         </form>
@@ -71,15 +67,15 @@
         <div class="empty">
           <div class="ico">▣</div>
           <b>等待查询</b>
-          <span>请先选择证明类型，并填写姓名、身份证号和证明编号。</span>
+          <span>请先选择证明类型，并填写姓名和身份证号。</span>
         </div>
       </section>
     </main>
 
-    <footer class="foot">证明信息以长春健康职业学院健康科技学院证明库为准。<br />如查询不到，请先核对三项信息，或联系学院确认证明是否已录入。</footer>
+    <footer class="foot">证明信息以长春健康职业学院健康科技学院证明库为准。<br />如查询不到，请先核对姓名和身份证号，或联系学院确认证明是否已录入。</footer>
   </div>
 
-  <script src="assets/config.js?v=20261207b"></script>
-  <script src="assets/cert.js?v=20261207b"></script>
+  <script src="assets/config.js?v=20261207c"></script>
+  <script src="assets/cert.js?v=20261207c"></script>
 </body>
 </html>

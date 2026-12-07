@@ -58,7 +58,7 @@ a { color: inherit; text-decoration: none; }
   display: inline-flex; align-items: center; padding: 6px 10px; border-radius: 999px;
   background: rgba(15,118,110,.09); color: var(--teal-dark); font-size: 12px; font-weight: 700; white-space: nowrap;
 }
-.form { display: grid; grid-template-columns: 1fr 1.2fr 1fr; gap: 14px; }
+.form { display: grid; grid-template-columns: 1fr 1.2fr; gap: 14px; }
 .field label { display: block; font-size: 12px; color: #385154; font-weight: 600; margin-bottom: 7px; }
 .input {
   width: 100%; height: 44px; border: 1px solid var(--line); border-radius: 11px;

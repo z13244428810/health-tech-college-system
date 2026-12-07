@@ -2743,6 +2743,18 @@
     return (CERT_TYPES.find(([k]) => k === type) || [type, type])[1];
   }
 
+  function makeCertNo(type, used = new Set()) {
+    const prefix = type === "training_hours" ? "CX" : "KC";
+    const day = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+    for (let i = 0; i < 20; i++) {
+      const raw = globalThis.crypto?.randomUUID?.() || `${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`;
+      const rand = raw.replace(/-/g, "").slice(0, 8).toUpperCase();
+      const no = `${prefix}-${day}-${rand}`;
+      if (!used.has(`${type}|${no}`)) return no;
+    }
+    return `${prefix}-${Date.now().toString(36).toUpperCase()}`;
+  }
+
   function maskIdNo(v) {
     const text = String(v || "");
     if (!text) return "—";
@@ -2758,11 +2770,11 @@
     const all = st.certificates || [];
     const q = ui.q.toLowerCase();
     const rows = all.filter((x) => x.cert_type === ui.type
-      && (!q || `${x.holder_name}${x.id_no}${x.cert_no}${x.title}`.toLowerCase().includes(q)));
+      && (!q || `${x.holder_name}${x.id_no}${x.title}`.toLowerCase().includes(q)));
     const typeRows = all.filter((x) => x.cert_type === ui.type);
     const validCount = typeRows.filter((x) => x.status !== "revoked").length;
     return h("div", {},
-      page("证明管理", "管理员录入、修改、删除证明；公众只能按姓名 + 身份证号 + 证明编号查询", [
+      page("证明管理", "管理员录入、修改、删除证明；公众按姓名 + 身份证号查询", [
         h("button", { class: "btn btn-ghost", onclick: () => importCertificates(A, "training_hours") }, `导入${certTypeName("training_hours")}`),
         h("button", { class: "btn btn-ghost", onclick: () => importCertificates(A, "skill_level") }, `导入${certTypeName("skill_level")}`),
         h("button", { class: "btn btn-ghost", onclick: () => exportCertificates(A) }, "导出证明库"),
@@ -2770,7 +2782,7 @@
         h("a", { class: "btn btn-ghost", href: "certificate.html", target: "_blank", rel: "noopener" }, "打开查询页"),
         h("button", { class: "btn btn-primary", onclick: () => certificateEditor(A, ui.type, null) }, `新增${certTypeName(ui.type)}`),
       ]),
-      A.alert("证明查询系统是公开页面，不会展示证明库列表；只有姓名、身份证号、证明编号三项完全匹配才会显示证明，查不到即表示未录入。两类证明分别从各自入口批量导入、模板字段也各自独立；参训学习证明只记录参训学习情况，课程完成证明只记录课程完成情况，均不代表职业技能等级认定。", "info"),
+      A.alert("证明查询系统是公开页面，不会展示证明库列表；只有姓名、身份证号两项完全匹配才会显示证明，查不到即表示未录入。两类证明分别从各自入口批量导入、模板字段也各自独立；参训学习证明只记录参训学习情况，课程完成证明只记录课程完成情况，均不代表职业技能等级认定。", "info"),
       h("div", { class: "grid grid-4" },
         stat("证明总数", all.length, "▣"),
         stat(certTypeName(ui.type), typeRows.length, "◫"),
@@ -2784,14 +2796,13 @@
           }, certTypeName(key)))),
           h("span", { class: "sub" }, `当前 ${rows.length} 条`)),
         filterBar(A, [
-          h("input", { class: "input search", placeholder: "搜索姓名 / 身份证号 / 证明编号", value: ui.q, onchange: (e) => { ui.q = e.target.value.trim(); A.render(); } }),
+          h("input", { class: "input search", placeholder: "搜索姓名 / 身份证号", value: ui.q, onchange: (e) => { ui.q = e.target.value.trim(); A.render(); } }),
           h("span", { class: "spacer" }),
           h("span", { class: "small muted" }, "身份证号已脱敏展示"),
         ]),
         table([
           { title: "姓名", render: (x) => h("b", {}, x.holder_name) },
           { title: "身份证号", render: (x) => h("span", { class: "mono small" }, maskIdNo(x.id_no)) },
-          { title: "证明编号", render: (x) => h("span", { class: "mono small" }, x.cert_no) },
           { title: "证明名称", key: "title" },
           { title: ui.type === "training_hours" ? "学时" : "完成情况", render: (x) => ui.type === "training_hours" ? (x.hours != null ? `${x.hours} 学时` : "—") : (x.level || "—") },
           { title: "发证日期", render: (x) => fmtDate(x.issue_date) },
@@ -2841,7 +2852,7 @@
   }
 
   async function deleteCertificate(A, item) {
-    confirm(A, "删除这条证明记录？", `将删除 ${item.holder_name} 的「${item.title}」（证明编号 ${item.cert_no}），删除后公众查询将查不到。`, async () => {
+    confirm(A, "删除这条证明记录？", `将删除 ${item.holder_name} 的「${item.title}」，删除后公众查询将查不到。`, async () => {
       try {
         if (A.demo) {
           A.store.certificates = (A.store.certificates || []).filter((x) => x.id !== item.id);
@@ -2857,14 +2868,13 @@
   }
 
   const CERT_HEADERS = {
-    training_hours: ["姓名", "身份证号", "证明编号", "证明名称", "培训学时", "发证机构", "发证日期", "有效期至", "状态", "学习情况"],
-    skill_level: ["姓名", "身份证号", "证明编号", "证明名称", "完成情况", "发证机构", "发证日期", "有效期至", "状态", "完成说明"],
+    training_hours: ["姓名", "身份证号", "证明名称", "培训学时", "发证机构", "发证日期", "有效期至", "状态", "学习情况"],
+    skill_level: ["姓名", "身份证号", "证明名称", "完成情况", "发证机构", "发证日期", "有效期至", "状态", "完成说明"],
   };
   const CERT_HEADER_MAP = {
     cert_type: ["证明类型", "证书类型", "类型"],
     holder_name: ["姓名", "持有人", "持证人"],
     id_no: ["身份证号", "身份证", "证件号"],
-    cert_no: ["证明编号", "证书编号", "证明号", "证书号", "编号"],
     title: ["证明名称", "证书名称", "培训项目", "课程名称", "项目名称", "证明", "证书"],
     hours: ["培训学时", "完成学时", "学时"],
     level: ["完成情况", "技能等级", "等级"],
@@ -2932,7 +2942,7 @@
         const idx = raw.findIndex((cell) => aliases.some((a) => cell === a));
         if (idx >= 0) found[key] = idx;
       }
-      if (found.holder_name >= 0 && found.cert_no >= 0) {
+      if (found.holder_name >= 0) {
         hasHeader = true; map = found;
         for (let j = i + 1; j < matrix.length; j++) {
           const rawRow = matrix[j].map((x) => String(x ?? "").trim());
@@ -2948,11 +2958,9 @@
           }
           const holder_name = get("holder_name").replace(/\s+/g, " ");
           const id_no = get("id_no").toUpperCase();
-          const cert_no = get("cert_no").toUpperCase();
           const title = get("title");
           if (!holder_name) { errors.push({ row_no: rowNo, error: "姓名为空" }); continue; }
           if (!/^[0-9A-Za-z]{6,30}$/.test(id_no)) { errors.push({ row_no: rowNo, error: "身份证号格式不正确" }); continue; }
-          if (!/^[0-9A-Za-z-]{3,60}$/.test(cert_no)) { errors.push({ row_no: rowNo, error: "证明编号格式不正确" }); continue; }
           if (!title) { errors.push({ row_no: rowNo, error: "证明名称为空" }); continue; }
           let hours = null;
           if (type === "training_hours") {
@@ -2972,11 +2980,11 @@
           if (!valid.ok) { errors.push({ row_no: rowNo, error: "有效期格式不正确" }); continue; }
           const status = certStatusFromText(get("status"));
           if (!status) { errors.push({ row_no: rowNo, error: `状态只能是有效/已撤销：${get("status")}` }); continue; }
-          const key = `${type}|${cert_no}`;
-          if (seen.has(key)) { errors.push({ row_no: rowNo, error: `表格内证明编号重复（与第 ${seen.get(key)} 行）` }); continue; }
+          const key = `${type}|${id_no}`;
+          if (seen.has(key)) { errors.push({ row_no: rowNo, error: `表格内同一身份证号重复（与第 ${seen.get(key)} 行）` }); continue; }
           seen.set(key, rowNo);
           rows.push({
-            cert_type: type, holder_name, id_no, cert_no, title,
+            cert_type: type, holder_name, id_no, title,
             hours: type === "training_hours" ? hours : null,
             level: type === "skill_level" ? level : null,
             issuer: get("issuer") || null,
@@ -2989,7 +2997,7 @@
         return { rows, errors };
       }
     }
-    if (!hasHeader) return { rows, errors: [{ row_no: 0, error: "表头缺少“姓名”和“证明编号”，请下载对应模块模板后填写" }] };
+    if (!hasHeader) return { rows, errors: [{ row_no: 0, error: "表头缺少“姓名”，请下载对应模块模板后填写" }] };
     return { rows, errors };
   }
 
@@ -3005,9 +3013,9 @@
   async function downloadCertificateTemplate(A, type) {
     const headers = certHeaders(type);
     const example = type === "training_hours"
-      ? ["张敏", "210102199001011234", "PX-2026-001", "AI 剪辑参训学习", 24, "长春健康职业学院健康科技学院", "2026-11-01", "", "有效", "学习时段：2026-10-08 至 2026-10-29；学习内容：AI 剪辑基础、脚本与成片实操；考勤与学时完成情况：合格（示例行，导入前可删除）"]
-      : ["李强", "210102198802022345", "KC-2026-001", "AI 剪辑课程", "合格", "长春健康职业学院健康科技学院", "2026-10-20", "", "有效", "已完成全部课程学习任务，含规定学时、作业与结课成果，考核合格（示例行，导入前可删除）"];
-    const widths = [12, 22, 18, 26, 10, 20, 13, 13, 10, 24].map((wch) => ({ wch }));
+      ? ["张敏", "210102199001011234", "AI 剪辑参训学习", 24, "长春健康职业学院健康科技学院", "2026-11-01", "", "有效", "学习时段：2026-10-08 至 2026-10-29；学习内容：AI 剪辑基础、脚本与成片实操；考勤与学时完成情况：合格（示例行，导入前可删除）"]
+      : ["李强", "210102198802022345", "AI 剪辑课程", "合格", "长春健康职业学院健康科技学院", "2026-10-20", "", "有效", "已完成全部课程学习任务，含规定学时、作业与结课成果，考核合格（示例行，导入前可删除）"];
+    const widths = [12, 22, 26, 10, 20, 13, 13, 10, 24].map((wch) => ({ wch }));
     try {
       const mod = await import("https://cdn.jsdelivr.net/npm/xlsx@0.18.5/+esm");
       const XLSX = mod.default || mod;
@@ -3016,7 +3024,7 @@
       ws["!cols"] = widths;
       XLSX.utils.book_append_sheet(wb, ws, certSheetName(`${certTypeName(type)}导入模板`));
       const demoRows = [headers, example];
-      if (type === "skill_level") demoRows.push(["王芳", "210102199503033456", "KC-2026-002", "AI 剪辑课程（进阶）", "优秀", "长春健康职业学院健康科技学院", "2026-10-25", "", "有效", "已完成全部课程学习任务，作业与结课成果优秀（示例行）"]);
+      if (type === "skill_level") demoRows.push(["王芳", "210102199503033456", "AI 剪辑课程（进阶）", "优秀", "长春健康职业学院健康科技学院", "2026-10-25", "", "有效", "已完成全部课程学习任务，作业与结课成果优秀（示例行）"]);
       const demo = XLSX.utils.aoa_to_sheet(demoRows);
       demo["!cols"] = widths;
       XLSX.utils.book_append_sheet(wb, demo, "填写示例");
@@ -3033,7 +3041,7 @@
     const headers = certHeaders(type);
     let matrix = null;
     const status = h("div", { class: "small muted" }, `请选择${typeName}的 Excel / CSV 文件，或直接粘贴表格内容。`);
-    const textarea = h("textarea", { class: "textarea", id: "cert-import", placeholder: `${headers.join(",")}\n${type === "training_hours" ? "张敏,210102199001011234,PX-2026-001,AI 剪辑参训学习,24,健康科技学院,2026-11-01,,有效,学习时段与学习内容" : "李强,210102198802022345,KC-2026-001,AI 剪辑课程,合格,健康科技学院,2026-10-20,,有效,完成说明"}` });
+    const textarea = h("textarea", { class: "textarea", id: "cert-import", placeholder: `${headers.join(",")}\n${type === "training_hours" ? "张敏,210102199001011234,AI 剪辑参训学习,24,健康科技学院,2026-11-01,,有效,学习时段与学习内容" : "李强,210102198802022345,AI 剪辑课程,合格,健康科技学院,2026-10-20,,有效,完成说明"}` });
     const file = h("input", { type: "file", accept: ".csv,.xlsx,.xls,text/csv", class: "hidden", onchange: async (e) => {
       const f = e.target.files && e.target.files[0]; if (!f) return;
       status.replaceChildren(h("div", { class: "small muted" }, `正在读取 ${f.name}…`));
@@ -3062,7 +3070,7 @@
     A.modal({
       title: `批量导入 · ${typeName}`, width: "860px",
       body: h("div", { class: "stack" },
-        A.alert(`本次只导入「${typeName}」：${type === "training_hours" ? "需填写姓名、身份证号、证明编号、证明名称、培训学时；学习时段、学习内容和考勤情况写在“学习情况”列。参训学习证明不写技能等级、职业资格或能力结论。" : "需填写姓名、身份证号、证明编号、证明名称、完成情况；完成情况可填合格、良好、优秀、完成，也可自定义（最多 20 字）。只有实际完成课程要求才导入本模块，课程完成证明不构成职业技能等级认定。"} 同一证明编号已存在的行会跳过，不覆盖原记录。`, "info"),
+        A.alert(`本次只导入「${typeName}」：${type === "training_hours" ? "需填写姓名、身份证号、证明名称、培训学时；学习时段、学习内容和考勤情况写在“学习情况”列。参训学习证明不写技能等级、职业资格或能力结论。" : "需填写姓名、身份证号、证明名称、完成情况；完成情况可填合格、良好、优秀、完成，也可自定义（最多 20 字）。只有实际完成课程要求才导入本模块，课程完成证明不构成职业技能等级认定。"} 同一身份证号已有同类证明的行会跳过，不覆盖原记录。`, "info"),
         h("div", { class: "flex" }, h("button", { class: "btn btn-ghost", onclick: () => downloadCertificateTemplate(A, type) }, "下载本模块模板"),
           h("label", { class: "btn btn-ghost" }, "选择 Excel / CSV", file)),
         textarea, status),
@@ -3076,20 +3084,25 @@
             if (A.demo) {
               A.store.certificates = A.store.certificates || [];
               for (const row of parsed.rows) {
-                const exist = A.store.certificates.find((x) => x.cert_type === row.cert_type && x.cert_no === row.cert_no);
+                const exist = A.store.certificates.find((x) => x.cert_type === row.cert_type && x.id_no === row.id_no);
                 if (exist) { skipped++; continue; }
-                A.store.certificates.unshift({ ...row, id: "cert-" + Date.now() + imported, created_at: new Date().toISOString() });
+                const used = new Set(A.store.certificates.map((x) => `${x.cert_type}|${x.cert_no}`));
+                const cert_no = makeCertNo(row.cert_type, used);
+                A.store.certificates.unshift({ ...row, cert_no, id: "cert-" + Date.now() + imported, created_at: new Date().toISOString() });
                 imported++;
               }
             } else {
-              const certNos = [...new Set(parsed.rows.map((r) => r.cert_no))];
-              const { data: existing, error: qErr } = await A.client.from("certificates").select("cert_type,cert_no").in("cert_no", certNos);
+              const ids = [...new Set(parsed.rows.map((r) => r.id_no))];
+              const { data: existing, error: qErr } = await A.client.from("certificates").select("cert_type,id_no,cert_no").eq("cert_type", type).in("id_no", ids);
               if (qErr) throw qErr;
-              const existKeys = new Set((existing || []).map((x) => `${x.cert_type}|${x.cert_no}`));
+              const existIds = new Set((existing || []).map((x) => x.id_no));
+              const used = new Set((A.store.certificates || []).map((x) => `${x.cert_type}|${x.cert_no}`));
               const newRows = [];
               for (const row of parsed.rows) {
-                if (existKeys.has(`${row.cert_type}|${row.cert_no}`)) { skipped++; continue; }
-                newRows.push({ ...row, created_by: A.profile.id, created_at: new Date().toISOString(), updated_at: new Date().toISOString() });
+                if (existIds.has(row.id_no)) { skipped++; continue; }
+                const cert_no = makeCertNo(row.cert_type, used);
+                used.add(`${row.cert_type}|${cert_no}`);
+                newRows.push({ ...row, cert_no, created_by: A.profile.id, created_at: new Date().toISOString(), updated_at: new Date().toISOString() });
               }
               if (newRows.length) {
                 const { error } = await A.client.from("certificates").insert(newRows);
@@ -3121,12 +3134,12 @@
     const all = A.store.certificates || [];
     if (!all.length) return A.toast("证明库暂无数据，先录入或导入证明", "warn");
     const rowsFor = (type) => all.filter((x) => x.cert_type === type).map((x) => [
-      x.holder_name, x.id_no, x.cert_no, x.title,
+      x.holder_name, x.id_no, x.title,
       type === "training_hours" ? (x.hours ?? "") : (x.level || ""),
       x.issuer || "", String(x.issue_date || "").slice(0, 10), String(x.valid_until || "").slice(0, 10),
       x.status === "revoked" ? "已撤销" : "有效", x.remark || "",
     ]);
-    const widths = [12, 22, 18, 26, 10, 20, 13, 13, 10, 24].map((wch) => ({ wch }));
+    const widths = [12, 22, 26, 10, 20, 13, 13, 10, 24].map((wch) => ({ wch }));
     try {
       const mod = await import("https://cdn.jsdelivr.net/npm/xlsx@0.18.5/+esm");
       const XLSX = mod.default || mod;
@@ -3152,7 +3165,7 @@
     const draft = item ? { ...item } : { cert_type: type, status: "valid" };
     const name = h("input", { class: "input", value: draft.holder_name || "", placeholder: "证明持有人姓名" });
     const idNo = h("input", { class: "input", value: draft.id_no || "", placeholder: "身份证号", maxlength: "30" });
-    const certNo = h("input", { class: "input", value: draft.cert_no || "", placeholder: "证明编号", maxlength: "60" });
+    const certNo = draft.cert_no || makeCertNo(type, new Set((A.store.certificates || []).map((x) => `${x.cert_type}|${x.cert_no}`)));
     const title = h("input", { class: "input", value: draft.title || "", placeholder: type === "training_hours" ? "如：AI 剪辑参训学习" : "如：AI 剪辑课程" });
     const hours = type === "training_hours" ? h("input", { class: "input", type: "number", min: "0", step: "0.5", value: draft.hours ?? "", placeholder: "如 24" }) : null;
     const levelIsCustom = type === "skill_level" && !!draft.level && !CERT_LEVELS.includes(draft.level);
@@ -3163,7 +3176,7 @@
     const issuer = h("input", { class: "input", value: draft.issuer || "", placeholder: "发证机构" });
     const issueDate = h("input", { class: "input", type: "date", value: String(draft.issue_date || "").slice(0, 10) });
     const validUntil = h("input", { class: "input", type: "date", value: String(draft.valid_until || "").slice(0, 10) });
-    const remark = h("textarea", { class: "input", rows: "3", style: "height:auto;padding:10px 13px", placeholder: type === "training_hours" ? "学习时段、学习内容、考勤/学时完成情况（不写等级或职业资格）" : "课程作业、考核/成果完成情况（不写职业技能等级认定）" }, draft.remark || "");
+    const remark = h("textarea", { class: "input", rows: "3", style: "height:auto;padding:10px 13px", placeholder: type === "training_hours" ? "学习时段、学习内容、考勤/学时完成情况（不写等级或职业资格）" : "课程学时、作业、考核/成果完成情况（不写职业技能等级认定）" }, draft.remark || "");
     const status = h("select", { class: "select" }, [
       h("option", { value: "valid", selected: draft.status !== "revoked" }, "有效"),
       h("option", { value: "revoked", selected: draft.status === "revoked" }, "已撤销"),
@@ -3174,7 +3187,7 @@
         cert_type: type,
         holder_name: name.value.trim(),
         id_no: idNo.value.trim().toUpperCase(),
-        cert_no: certNo.value.trim().toUpperCase(),
+        cert_no: certNo,
         title: title.value.trim(),
         hours: type === "training_hours" ? Number(hours.value) : null,
         level: type === "skill_level" ? (level.value === "__custom__" ? (levelCustom.value.trim() || null) : (level.value || null)) : null,
@@ -3186,7 +3199,8 @@
       };
       if (!payload.holder_name) return A.toast("请填写姓名", "err");
       if (!/^[0-9A-Za-z]{6,30}$/.test(payload.id_no)) return A.toast("请填写正确的身份证号", "err");
-      if (!/^[0-9A-Za-z-]{3,60}$/.test(payload.cert_no)) return A.toast("请填写正确的证明编号", "err");
+      const dup = (A.store.certificates || []).find((x) => x.cert_type === type && x.id_no === payload.id_no && x.id !== item?.id);
+      if (dup) return A.toast(`该身份证号已有${certTypeName(type)}，请直接编辑原记录`, "err");
       if (!payload.title) return A.toast("请填写证明名称", "err");
       if (type === "training_hours" && (!Number.isFinite(payload.hours) || payload.hours <= 0)) return A.toast("请填写大于 0 的培训学时", "err");
       if (type === "skill_level" && !payload.level) return A.toast("请选择完成情况，或选择“自定义”后填写", "err");
@@ -3215,7 +3229,7 @@
       } catch (e) {
         save.disabled = false;
         save.textContent = "保存";
-        A.toast(e?.code === "23505" || String(e?.message || "").includes("duplicate") ? "证明编号已存在，请核对后再保存" : A.humanError(e), "err");
+        A.toast(e?.code === "23505" || String(e?.message || "").includes("duplicate") ? "证明保存失败，请稍后重试" : A.humanError(e), "err");
       }
     });
     A.modal({
@@ -3223,11 +3237,11 @@
       width: "760px",
       body: h("div", { class: "stack" },
         A.alert(type === "training_hours"
-          ? "参训学习证明只记录参加项目、学习时段、学习内容和考勤/学时完成情况，不写技能等级、职业资格或能力结论。姓名、身份证号、证明编号是公众查询的三项必填条件。"
-          : "课程完成证明仅用于证明课程学习任务已完成，不构成职业技能等级认定；仅听课但未完成课程要求的，应出具参训学习证明。姓名、身份证号、证明编号是公众查询的三项必填条件。", "info"),
+          ? "参训学习证明只记录参加项目、学习时段、学习内容和考勤/学时完成情况，不写技能等级、职业资格或能力结论。姓名、身份证号是公众查询的两项必填条件。"
+          : "课程完成证明仅用于证明课程学习任务已完成，不构成职业技能等级认定；仅听课但未完成课程要求的，应出具参训学习证明。姓名、身份证号是公众查询的两项必填条件。", "info"),
         h("div", { class: "grid grid-2" },
           field("姓名", name), field("身份证号", idNo),
-          field("证明编号", certNo), field("证明名称", title),
+          field("证明名称", title),
           type === "training_hours" ? field("培训学时", hours, "参训学习证明中的完成学时") : field("完成情况", h("div", { class: "stack" }, level, levelCustom), "合格、良好、优秀、完成，或选“自定义”填写"),
           field("发证机构", issuer),
           field("发证日期", issueDate), field("有效期至", validUntil)),

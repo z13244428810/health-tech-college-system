@@ -63,7 +63,7 @@
     $("panel-title").textContent = `${META[type].name}查询`;
     $("panel-desc").textContent = META[type].desc;
     msg.textContent = "";
-    renderEmpty("等待查询", "请填写姓名、身份证号和证明编号后查询。");
+    renderEmpty("等待查询", "请填写姓名和身份证号后查询。");
   }
 
   function renderEmpty(title, text, icon = "▣") {
@@ -108,7 +108,6 @@
 
     const grid = el("div", "cert-grid");
     grid.appendChild(item("证明类型", META[cert.cert_type]?.name || cert.cert_type_name || ""));
-    grid.appendChild(item("证明编号", cert.cert_no));
     grid.appendChild(item("身份证号", maskId(cert.id_no)));
     if (cert.cert_type === "training_hours") {
       grid.appendChild(item("培训学时", cert.hours != null ? `${cert.hours} 学时` : "—"));
@@ -140,11 +139,8 @@
     msg.textContent = "";
     const name = $("holder-name").value.trim();
     const idNo = $("id-no").value.trim().toUpperCase();
-    const certNo = $("cert-no").value.trim().toUpperCase();
-
     if (!name) return showError("请输入姓名");
     if (!/^[0-9A-Za-z]{6,30}$/.test(idNo)) return showError("请输入正确的身份证号");
-    if (!/^[0-9A-Za-z-]{3,60}$/.test(certNo)) return showError("请输入正确的证明编号");
     if (!CFG.SUPABASE_URL || !CFG.SUPABASE_ANON_KEY) return showError("查询服务未配置，请联系管理员");
 
     btn.disabled = true;
@@ -160,7 +156,6 @@
           cert_type: currentType,
           holder_name: name,
           id_no: idNo,
-          cert_no: certNo,
         }),
       });
       const body = await res.json().catch(() => null);
@@ -168,7 +163,7 @@
         throw new Error(body?.error?.message || "查询服务暂时不可用，请稍后再试");
       }
       if (!body.data?.found) {
-        renderEmpty("未查询到证明记录", "证明库中没有与这三项信息完全匹配的记录。请核对姓名、身份证号和证明编号；如确认无误，请联系学院确认证明是否已录入。", "×");
+        renderEmpty("未查询到证明记录", "证明库中没有与这两项信息完全匹配的记录。请核对姓名和身份证号；如确认无误，请联系学院确认证明是否已录入。", "×");
         return;
       }
       renderCertificate(body.data.certificate);
@@ -192,7 +187,7 @@
   $("reset-btn").addEventListener("click", () => {
     form.reset();
     msg.textContent = "";
-    renderEmpty("等待查询", "请填写姓名、身份证号和证明编号后查询。");
+    renderEmpty("等待查询", "请填写姓名和身份证号后查询。");
   });
 
   setType("training_hours");
