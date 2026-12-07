@@ -11,6 +11,11 @@ const PAGE_KEYS = new Set([
   "attendance", "leave", "tasks", "stats", "logs", "notifications", "notice", "publicity",
 ]);
 const ROLE_KEYS = ["teacher", "academic", "counselor", "student"] as const;
+const DEFAULT_CERT_NAMES = {
+  training_hours: "培训学时结业证书",
+  skill_level: "培训技能等级证书",
+} as const;
+const CERT_KEYS = Object.keys(DEFAULT_CERT_NAMES) as Array<keyof typeof DEFAULT_CERT_NAMES>;
 
 Deno.serve((req) =>
   handle(req, async (req, requestId) => {
@@ -27,6 +32,7 @@ Deno.serve((req) =>
       role_permissions?: Record<string, Record<string, "view" | "operate"> | string[]>;
       notification_senders?: string[];
       notice_publishers?: string[];
+      cert_names?: { training_hours?: string; skill_level?: string };
     }>(req);
     assertActor(body.actor_uid, profile);
 
@@ -79,11 +85,34 @@ Deno.serve((req) =>
       }
     }
 
+    let certNames: Record<string, string> = { ...DEFAULT_CERT_NAMES };
+    const beforeNames = before.cert_names;
+    if (beforeNames && typeof beforeNames === "object" && !Array.isArray(beforeNames)) {
+      for (const key of CERT_KEYS) {
+        const value = String((beforeNames as Record<string, unknown>)[key] ?? "").trim();
+        if (value) certNames[key] = value;
+      }
+    }
+    if (body.cert_names !== undefined) {
+      assert(
+        body.cert_names !== null && typeof body.cert_names === "object" && !Array.isArray(body.cert_names),
+        "证书模块名称格式不正确",
+      );
+      for (const key of CERT_KEYS) {
+        const raw = body.cert_names[key];
+        if (raw === undefined) continue;
+        const value = String(raw ?? "").trim();
+        assert(value.length >= 2 && value.length <= 24, "证书模块名称需为 2-24 个字");
+        certNames[key] = value;
+      }
+    }
+
     const patch: Record<string, unknown> = {
       title,
       subtitle,
       logo_path: logoPath,
       role_permissions: rolePermissions,
+      cert_names: certNames,
       updated_by: profile.id,
       updated_at: new Date().toISOString(),
     };
@@ -143,6 +172,7 @@ Deno.serve((req) =>
           role_permissions: before.role_permissions,
           notification_senders: before.notification_senders,
           notice_publishers: before.notice_publishers,
+          cert_names: before.cert_names,
         },
         after: {
           title: after.title, subtitle: after.subtitle, logo_path: after.logo_path,
@@ -152,6 +182,7 @@ Deno.serve((req) =>
           role_permissions: after.role_permissions,
           notification_senders: after.notification_senders,
           notice_publishers: after.notice_publishers,
+          cert_names: after.cert_names,
         },
       },
       ip: clientIp(req),

@@ -95,6 +95,9 @@ verify_jwt = true
 [functions.cert-query]
 verify_jwt = false
 
+[functions.cert-config]
+verify_jwt = false
+
 [functions.cron-maintenance]
 verify_jwt = true
 

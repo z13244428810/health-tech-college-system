@@ -90,7 +90,7 @@
     leave: ["请假审批", "通过后自动记为准假"],
     tasks: ["工作任务", "时间节点与完成状态"],
     users: ["用户与权限", "角色与批量导入"],
-    certificates: ["证书管理", "培训学时证书 · 技能等级培训证书"],
+    certificates: ["证书管理", "培训学时结业证书 · 培训技能等级证书"],
     stats: ["信息统计", "导出与业务操作聚合"],
     logs: ["操作日志", "审计留痕 6 个月"],
     settings: ["系统设置", "站点标题、Logo 与 SLA"],
@@ -643,6 +643,10 @@
       if (this.profile.role === "student" && this.route === "leave") { title = "我的请假"; sub = "提交与查看本人请假"; }
       if (this.route === "leave" && ["teacher", "academic"].includes(this.profile.role)) { title = "请假记录"; sub = "只读查看；审批仅由辅导员和管理员办理"; }
       if (this.route === "leave" && this.profile.role === "counselor") { title = "请假审批"; sub = "审批本人负责班级的请假"; }
+      if (this.route === "certificates") {
+        const cn = this.site?.cert_names || {};
+        sub = `${cn.training_hours || "培训学时结业证书"} · ${cn.skill_level || "培训技能等级证书"}`;
+      }
       document.getElementById("top-title").textContent = title;
       document.getElementById("top-sub").textContent = sub;
       document.getElementById("top-role").replaceChildren(roleBadge(this.profile.role));

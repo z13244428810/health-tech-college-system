@@ -5,12 +5,12 @@
   const CFG = window.APP_CONFIG || {};
   const META = {
     training_hours: {
-      name: "培训学时证书",
+      name: "培训学时结业证书",
       desc: "查询培训项目、培训学时、发证机构与发证日期。",
       kicker: "TRAINING HOURS CERTIFICATE",
     },
     skill_level: {
-      name: "技能等级培训证书",
+      name: "培训技能等级证书",
       desc: "查询技能等级、认定项目、发证机构与发证日期。",
       kicker: "SKILL LEVEL CERTIFICATE",
     },
@@ -28,6 +28,28 @@
     if (cls) node.className = cls;
     if (text != null) node.textContent = text;
     return node;
+  }
+
+  async function loadNames() {
+    if (!CFG.SUPABASE_URL || !CFG.SUPABASE_ANON_KEY) return;
+    try {
+      const res = await fetch(`${CFG.SUPABASE_URL.replace(/\/$/, "")}/functions/v1/cert-config`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "apikey": CFG.SUPABASE_ANON_KEY },
+        body: "{}",
+      });
+      const body = await res.json().catch(() => null);
+      const names = body?.data?.names;
+      if (!res.ok || !names) return;
+      for (const key of ["training_hours", "skill_level"]) {
+        if (names[key]) META[key].name = String(names[key]);
+      }
+      document.querySelectorAll(".tab").forEach((tab) => {
+        if (META[tab.dataset.type]) tab.textContent = META[tab.dataset.type].name;
+      });
+      $("panel-title").textContent = `${META[currentType].name}查询`;
+      $("panel-desc").textContent = META[currentType].desc;
+    } catch (_) { /* 保留默认名称 */ }
   }
 
   function setType(type) {
@@ -174,4 +196,5 @@
   });
 
   setType("training_hours");
+  loadNames();
 })();
