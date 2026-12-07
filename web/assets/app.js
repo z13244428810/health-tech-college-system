@@ -72,7 +72,7 @@
     {
       title: "系统", items: [
         { id: "users", label: "用户与权限", icon: "♜" },
-        { id: "certificates", label: "证书管理", icon: "▣" },
+        { id: "certificates", label: "证明管理", icon: "▣" },
         { id: "settings", label: "系统设置", icon: "⚙" },
       ],
     },
@@ -90,7 +90,7 @@
     leave: ["请假审批", "通过后自动记为准假"],
     tasks: ["工作任务", "时间节点与完成状态"],
     users: ["用户与权限", "角色与批量导入"],
-    certificates: ["证书管理", "培训学时结业证书 · 培训技能等级证书"],
+    certificates: ["证明管理", "参训学习证明 · 课程完成证明"],
     stats: ["信息统计", "导出与业务操作聚合"],
     logs: ["操作日志", "审计留痕 6 个月"],
     settings: ["系统设置", "站点标题、Logo 与 SLA"],
@@ -645,7 +645,7 @@
       if (this.route === "leave" && this.profile.role === "counselor") { title = "请假审批"; sub = "审批本人负责班级的请假"; }
       if (this.route === "certificates") {
         const cn = this.site?.cert_names || {};
-        sub = `${cn.training_hours || "培训学时结业证书"} · ${cn.skill_level || "培训技能等级证书"}`;
+        sub = `${cn.training_hours || "参训学习证明"} · ${cn.skill_level || "课程完成证明"}`;
       }
       document.getElementById("top-title").textContent = title;
       document.getElementById("top-sub").textContent = sub;

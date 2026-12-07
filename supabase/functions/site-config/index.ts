@@ -12,8 +12,8 @@ const PAGE_KEYS = new Set([
 ]);
 const ROLE_KEYS = ["teacher", "academic", "counselor", "student"] as const;
 const DEFAULT_CERT_NAMES = {
-  training_hours: "培训学时结业证书",
-  skill_level: "培训技能等级证书",
+  training_hours: "参训学习证明",
+  skill_level: "课程完成证明",
 } as const;
 const CERT_KEYS = Object.keys(DEFAULT_CERT_NAMES) as Array<keyof typeof DEFAULT_CERT_NAMES>;
 
@@ -96,13 +96,13 @@ Deno.serve((req) =>
     if (body.cert_names !== undefined) {
       assert(
         body.cert_names !== null && typeof body.cert_names === "object" && !Array.isArray(body.cert_names),
-        "证书模块名称格式不正确",
+        "证明模块名称格式不正确",
       );
       for (const key of CERT_KEYS) {
         const raw = body.cert_names[key];
         if (raw === undefined) continue;
         const value = String(raw ?? "").trim();
-        assert(value.length >= 2 && value.length <= 24, "证书模块名称需为 2-24 个字");
+        assert(value.length >= 2 && value.length <= 24, "证明模块名称需为 2-24 个字");
         certNames[key] = value;
       }
     }

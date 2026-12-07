@@ -1,18 +1,18 @@
-/* 证书查询系统 · 公开查询脚本 */
+/* 证明查询系统 · 公开查询脚本 */
 (function () {
   "use strict";
 
   const CFG = window.APP_CONFIG || {};
   const META = {
     training_hours: {
-      name: "培训学时结业证书",
-      desc: "查询培训项目、培训学时、发证机构与发证日期。",
-      kicker: "TRAINING HOURS CERTIFICATE",
+      name: "参训学习证明",
+      desc: "查询参加项目、学习时段、学习内容与学时完成情况。",
+      kicker: "TRAINING PARTICIPATION PROOF",
     },
     skill_level: {
-      name: "培训技能等级证书",
-      desc: "查询技能等级、认定项目、发证机构与发证日期。",
-      kicker: "SKILL LEVEL CERTIFICATE",
+      name: "课程完成证明",
+      desc: "查询课程完成情况、完成时间与出具信息。",
+      kicker: "COURSE COMPLETION PROOF",
     },
   };
 
@@ -63,7 +63,7 @@
     $("panel-title").textContent = `${META[type].name}查询`;
     $("panel-desc").textContent = META[type].desc;
     msg.textContent = "";
-    renderEmpty("等待查询", "请填写姓名、身份证号和证书编号后查询。");
+    renderEmpty("等待查询", "请填写姓名、身份证号和证明编号后查询。");
   }
 
   function renderEmpty(title, text, icon = "▣") {
@@ -99,21 +99,21 @@
     const head = el("div", "cert-head");
     const left = el("div");
     left.appendChild(el("div", "cert-kicker", META[cert.cert_type]?.kicker || ""));
-    left.appendChild(el("h2", "cert-title", cert.title || "证书"));
+    left.appendChild(el("h2", "cert-title", cert.title || "证明"));
     left.appendChild(el("div", "cert-name", `持有人：${cert.holder_name || "—"}`));
     head.appendChild(left);
-    const status = el("span", `status-pill ${cert.status === "revoked" ? "revoked" : ""}`, cert.status === "revoked" ? "已撤销" : "证书有效");
+    const status = el("span", `status-pill ${cert.status === "revoked" ? "revoked" : ""}`, cert.status === "revoked" ? "已撤销" : "证明有效");
     head.appendChild(status);
     card.appendChild(head);
 
     const grid = el("div", "cert-grid");
-    grid.appendChild(item("证书类型", META[cert.cert_type]?.name || cert.cert_type_name || ""));
-    grid.appendChild(item("证书编号", cert.cert_no));
+    grid.appendChild(item("证明类型", META[cert.cert_type]?.name || cert.cert_type_name || ""));
+    grid.appendChild(item("证明编号", cert.cert_no));
     grid.appendChild(item("身份证号", maskId(cert.id_no)));
     if (cert.cert_type === "training_hours") {
       grid.appendChild(item("培训学时", cert.hours != null ? `${cert.hours} 学时` : "—"));
     } else {
-      grid.appendChild(item("技能等级", cert.level || "—"));
+      grid.appendChild(item("完成情况", cert.level || "—"));
     }
     grid.appendChild(item("发证机构", cert.issuer || "—"));
     grid.appendChild(item("发证日期", fmtDate(cert.issue_date)));
@@ -121,14 +121,14 @@
     card.appendChild(grid);
 
     if (cert.remark) {
-      const note = el("div", "note", `备注：${cert.remark}`);
+      const note = el("div", "note", `${cert.cert_type === "training_hours" ? "学习情况" : "完成说明"}：${cert.remark}`);
       card.appendChild(note);
     }
 
     const seal = el("div", "seal");
     seal.appendChild(el("span", null, "长春健康职业学院 · 健康科技学院"));
     const ring = el("div", "ring");
-    ring.appendChild(document.createTextNode("证书核验"));
+    ring.appendChild(document.createTextNode("证明核验"));
     seal.appendChild(ring);
     card.appendChild(seal);
 
@@ -144,7 +144,7 @@
 
     if (!name) return showError("请输入姓名");
     if (!/^[0-9A-Za-z]{6,30}$/.test(idNo)) return showError("请输入正确的身份证号");
-    if (!/^[0-9A-Za-z-]{3,60}$/.test(certNo)) return showError("请输入正确的证书编号");
+    if (!/^[0-9A-Za-z-]{3,60}$/.test(certNo)) return showError("请输入正确的证明编号");
     if (!CFG.SUPABASE_URL || !CFG.SUPABASE_ANON_KEY) return showError("查询服务未配置，请联系管理员");
 
     btn.disabled = true;
@@ -168,7 +168,7 @@
         throw new Error(body?.error?.message || "查询服务暂时不可用，请稍后再试");
       }
       if (!body.data?.found) {
-        renderEmpty("未查询到证书记录", "证书库中没有与这三项信息完全匹配的记录。请核对姓名、身份证号和证书编号；如确认无误，请联系学院确认证书是否已录入。", "×");
+        renderEmpty("未查询到证明记录", "证明库中没有与这三项信息完全匹配的记录。请核对姓名、身份证号和证明编号；如确认无误，请联系学院确认证明是否已录入。", "×");
         return;
       }
       renderCertificate(body.data.certificate);
@@ -177,7 +177,7 @@
       showError(err?.message || "查询失败");
     } finally {
       btn.disabled = false;
-      btn.textContent = "查询证书";
+      btn.textContent = "查询证明";
     }
   }
 
@@ -192,7 +192,7 @@
   $("reset-btn").addEventListener("click", () => {
     form.reset();
     msg.textContent = "";
-    renderEmpty("等待查询", "请填写姓名、身份证号和证书编号后查询。");
+    renderEmpty("等待查询", "请填写姓名、身份证号和证明编号后查询。");
   });
 
   setType("training_hours");

@@ -6,8 +6,8 @@ import { handle, ok } from "../_shared/http.ts";
 import { serviceClient } from "../_shared/auth.ts";
 
 const DEFAULT_NAMES: Record<string, string> = {
-  training_hours: "培训学时结业证书",
-  skill_level: "培训技能等级证书",
+  training_hours: "参训学习证明",
+  skill_level: "课程完成证明",
 };
 
 Deno.serve((req) =>

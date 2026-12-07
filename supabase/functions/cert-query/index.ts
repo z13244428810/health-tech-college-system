@@ -6,8 +6,8 @@ import { handle, readJson, assert, ok, HttpError } from "../_shared/http.ts";
 import { serviceClient } from "../_shared/auth.ts";
 
 const TYPE_NAMES: Record<string, string> = {
-  training_hours: "培训学时证书",
-  skill_level: "技能等级培训证书",
+  training_hours: "参训学习证明",
+  skill_level: "课程完成证明",
 };
 
 Deno.serve((req) =>
@@ -25,10 +25,10 @@ Deno.serve((req) =>
     const idNo = String(body.id_no || "").trim().toUpperCase();
     const certNo = String(body.cert_no || "").trim().toUpperCase();
 
-    assert(type in TYPE_NAMES, "证书类型不正确");
+    assert(type in TYPE_NAMES, "证明类型不正确");
     assert(name.length >= 1 && name.length <= 40, "请输入姓名");
     assert(idNo.length >= 6 && idNo.length <= 30, "请输入正确的身份证号");
-    assert(certNo.length >= 3 && certNo.length <= 60, "请输入正确的证书编号");
+    assert(certNo.length >= 3 && certNo.length <= 60, "请输入正确的证明编号");
 
     const db = serviceClient();
     const { data, error } = await db.from("certificates")
