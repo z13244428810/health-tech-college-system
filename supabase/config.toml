@@ -89,6 +89,9 @@ verify_jwt = true
 [functions.site-config]
 verify_jwt = true
 
+[functions.log-admin]
+verify_jwt = true
+
 [functions.cron-maintenance]
 verify_jwt = true
 

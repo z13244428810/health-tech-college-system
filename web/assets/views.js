@@ -3416,15 +3416,45 @@
   }
 
   /* ---------------- 日志 ---------------- */
+  function deleteOperationLog(A, x) {
+    confirm(A, "删除这条操作日志？", `将永久删除「${x.action} · ${x.module}」这条日志记录，不可恢复。`, () => {
+      A.action({
+        fn: "log-admin", body: { action: "delete", log_id: x.id },
+        demo: () => { A.store.logs = (A.store.logs || []).filter((r) => r.id !== x.id); },
+        log: false, action: "删除", module: "日志", detail: `${x.action} · ${x.module}`, success: "操作日志已删除",
+      });
+    }, "删除");
+  }
+
+  function clearOperationLogs(A) {
+    const count = (A.store.logs || []).length;
+    confirm(A, "清空全部操作日志？", `当前共 ${count} 条操作日志，清空后不可恢复。`, () => {
+      A.action({
+        fn: "log-admin", body: { action: "clear" },
+        demo: () => { A.store.logs = []; },
+        log: false, action: "清空", module: "日志", detail: `${count} 条日志`, success: "操作日志已清空",
+      });
+    }, "清空日志");
+  }
+
   A.views.logs = function (A) {
     const st = A.store;
     A.ui.logs = A.ui.logs || { module: "", q: "" };
     const ui = A.ui.logs;
     const rows = st.logs.filter((x) => (!ui.module || x.module === ui.module) && (!ui.q || `${x.actor_name}${x.detail}`.includes(ui.q)));
     const archive = st.logArchives || [{ month: "2026-05", rows: 1240, size: "18 MB", status: "已归档" }, { month: "2026-04", rows: 986, size: "14 MB", status: "已归档" }];
+    const logColumns = [
+      { title: "时间", render: (x) => h("span", { class: "small mono" }, fmtDateTime(x.created_at)) },
+      { title: "操作人", render: (x) => h("b", {}, x.actor_name) },
+      { title: "动作", render: (x) => h("span", { class: "badge brand" }, x.action) },
+      { title: "模块", key: "module" },
+      { title: "详情", key: "detail" },
+    ];
+    if (A.isAdmin()) logColumns.push({ title: "", render: (x) => h("button", { class: "btn btn-sm btn-danger", onclick: () => deleteOperationLog(A, x) }, "删除") });
     return h("div", {},
       page("操作日志", "业务操作与审计留痕保存 6 个月，到期归档或清理；敏感写必须带 actor_uid", [
         h("button", { class: "btn btn-ghost", onclick: () => exportLogs(A, rows) }, "导出日志"),
+        A.isAdmin() ? h("button", { class: "btn btn-danger btn-ghost", onclick: () => clearOperationLogs(A) }, "清空日志") : null,
       ]),
       h("div", { class: "grid grid-4" },
         stat("本月操作", st.logs.length, "≡", "含审批 / 导入 / 导出"),
@@ -3436,13 +3466,7 @@
           h("input", { class: "input search", placeholder: "搜索操作人 / 详情", value: ui.q, onchange: (e) => { ui.q = e.target.value.trim(); A.render(); } }),
           h("select", { class: "select", onchange: (e) => { ui.module = e.target.value; A.render(); } }, selectOptions(["资产", "房间", "借出", "报修", "课表", "调窜课", "出勤", "请假", "任务", "用户", "统计"], ui.module, "全部模块")),
         ]),
-        table([
-          { title: "时间", render: (x) => h("span", { class: "small mono" }, fmtDateTime(x.created_at)) },
-          { title: "操作人", render: (x) => h("b", {}, x.actor_name) },
-          { title: "动作", render: (x) => h("span", { class: "badge brand" }, x.action) },
-          { title: "模块", key: "module" },
-          { title: "详情", key: "detail" },
-        ], rows, { empty: "暂无日志" })),
+        table(logColumns, rows, { empty: "暂无日志" })),
       h("div", { class: "card mt-16" },
         h("div", { class: "card-head" }, h("h3", {}, "归档记录"), h("span", { class: "sub" }, "只读 · 可申请恢复")),
         table([{ title: "月份", key: "month" }, { title: "条数", align: "right", render: (x) => num(x.rows) }, { title: "大小", key: "size" }, { title: "状态", render: (x) => b("active", x.status) }, { title: "", render: () => h("button", { class: "btn btn-sm btn-ghost" }, "申请恢复") }], archive)));
