@@ -2735,12 +2735,14 @@
   /* ---------------- 用户 ---------------- */
   A.views.users = function (A) {
     const st = A.store;
-    A.ui.users = A.ui.users || { q: "", role: "", selected: new Set(), tab: "list", pwdSelected: new Set(), pwdQ: "", pwdRole: "" };
+    A.ui.users = A.ui.users || { q: "", role: "", classId: "", selected: new Set(), tab: "list", pwdSelected: new Set(), pwdQ: "", pwdRole: "" };
     const ui = A.ui.users;
     if (!(ui.selected instanceof Set)) ui.selected = new Set(ui.selected || []);
     if (!(ui.pwdSelected instanceof Set)) ui.pwdSelected = new Set(ui.pwdSelected || []);
     if (A.isAdmin() && ui.tab === "password") return passwordManager(A);
-    const rows = st.users.filter((u) => (!ui.role || u.role === ui.role) && (!ui.q || `${u.full_name}${u.login_no}`.toLowerCase().includes(ui.q.toLowerCase())));
+    const rows = st.users.filter((u) => (!ui.role || u.role === ui.role)
+      && (ui.role !== "student" || !ui.classId || u.class_id === ui.classId)
+      && (!ui.q || `${u.full_name}${u.login_no}`.toLowerCase().includes(ui.q.toLowerCase())));
     const counts = ["admin", "academic", "teacher", "counselor", "student"].map((r) => [r, st.users.filter((u) => u.role === r).length]);
     return h("div", {},
       page("用户与权限", "管理员可新建、删除、改资料、重置密码、停用账号、维护班级，并分配教师/辅导员/教务/学生权限", [
@@ -2754,7 +2756,8 @@
       h("div", { class: "card mt-16" },
         filterBar(A, [
           h("input", { class: "input search", placeholder: "搜索姓名 / 工号学号", value: ui.q, onchange: (e) => { ui.q = e.target.value.trim(); A.render(); } }),
-          h("select", { class: "select", onchange: (e) => { ui.role = e.target.value; A.render(); } }, selectOptions([{ value: "admin", label: "管理员" }, { value: "academic", label: "教务" }, { value: "teacher", label: "教师" }, { value: "counselor", label: "辅导员" }, { value: "student", label: "学生" }], ui.role, "全部角色")),
+          h("select", { class: "select", onchange: (e) => { ui.role = e.target.value; if (ui.role !== "student") ui.classId = ""; A.render(); } }, selectOptions([{ value: "admin", label: "管理员" }, { value: "academic", label: "教务" }, { value: "teacher", label: "教师" }, { value: "counselor", label: "辅导员" }, { value: "student", label: "学生" }], ui.role, "全部角色")),
+          ui.role === "student" ? h("select", { class: "select", onchange: (e) => { ui.classId = e.target.value; A.render(); } }, selectOptions(st.classes.map((c) => ({ value: c.id, label: c.name })), ui.classId, "全部班级")) : null,
           h("span", { class: "spacer" }), h("span", { class: "small muted" }, `共 ${rows.length} 人`),
         ]),
         table([
