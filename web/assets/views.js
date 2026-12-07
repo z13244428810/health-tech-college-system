@@ -1992,7 +1992,7 @@
       const sorted = [...groups.values()].sort((a, b) => String(a.start).localeCompare(String(b.start)));
       const grid = [["节次 / 时间", ...days]];
       sorted.forEach((g) => {
-        grid.push([`第${g.period}节 ${g.start}-${g.end}`, ...g.cells.map((blocks) => blocks.join("\n"))]);
+        grid.push([`第${g.period}节 ${g.start}-${g.end}`, ...g.cells.map((blocks) => blocks.join("\n\n"))]);
       });
       const sheet = XLSX.utils.aoa_to_sheet(grid);
       sheet["!cols"] = [18, 24, 24, 24, 24, 24, 24, 24].map((wch) => ({ wch }));
