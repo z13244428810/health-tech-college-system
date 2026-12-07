@@ -3086,49 +3086,152 @@
     });
   }
 
+  const USER_IMPORT_HEADERS = ["工号学号", "姓名", "角色", "班级", "初始密码"];
+  const USER_ROLE_MAP = { "管理员": "admin", "教务": "academic", "教师": "teacher", "辅导员": "counselor", "学生": "student" };
+
+  function parseUserImportRows(A, matrix) {
+    const errors = [];
+    if (!matrix.length) return { rows: [], errors: [{ row_no: 0, error: "文件为空" }] };
+    const head = matrix[0].map((x) => String(x || "").trim());
+    const find = (names) => head.findIndex((x) => names.some((n) => x.includes(n)));
+    const hasHeader = head.some((x) => /工号|学号/.test(x)) && head.some((x) => /姓名/.test(x)) && head.some((x) => /角色/.test(x));
+    const map = hasHeader ? {
+      login: find(["工号", "学号"]), name: find(["姓名"]), role: find(["角色"]),
+      cls: find(["班级"]), password: find(["密码"]),
+    } : { login: 0, name: 1, role: 2, cls: 3, password: 4 };
+    const rows = [];
+    matrix.slice(hasHeader ? 1 : 0).forEach((raw, i) => {
+      const rowNo = i + (hasHeader ? 2 : 1);
+      const get = (key) => map[key] >= 0 ? String(raw[map[key]] ?? "").trim() : "";
+      if (!raw.some((x) => String(x ?? "").trim())) return;
+      const login_no = get("login");
+      const full_name = get("name");
+      const roleRaw = get("role");
+      const roleText = USER_ROLE_MAP[roleRaw] || roleRaw.toLowerCase();
+      const cls = get("cls");
+      const password = get("password");
+      if (!login_no) { errors.push({ row_no: rowNo, login_no: login_no || "—", error: "工号/学号不能为空" }); return; }
+      if (!full_name) { errors.push({ row_no: rowNo, login_no, error: "姓名不能为空" }); return; }
+      if (!["admin", "academic", "teacher", "counselor", "student"].includes(roleText)) {
+        errors.push({ row_no: rowNo, login_no, error: `角色不合法：${roleRaw || "空"}` }); return;
+      }
+      const classId = cls ? (A.store.classes.find((c) => c.name === cls)?.id || null) : null;
+      if (roleText === "student" && !classId) {
+        errors.push({ row_no: rowNo, login_no, error: `学生班级不存在或为空：${cls || "空"}` }); return;
+      }
+      rows.push({ login_no, full_name, role: roleText, class_id: classId, password: password || null, must_change_password: true });
+    });
+    return { rows, errors: errors.filter((e) => e.row_no) };
+  }
+
+  function userImportStatus(A, matrix, sourceName) {
+    const parsed = parseUserImportRows(A, matrix);
+    const total = matrix.length ? matrix.length - (matrix[0].some((x) => /工号|学号/.test(String(x || ""))) && matrix[0].some((x) => /姓名/.test(String(x || ""))) ? 1 : 0) : 0;
+    return h("div", { class: "small", style: "line-height:1.8" },
+      h("span", {}, sourceName ? `已读取 ${sourceName}：` : "已识别："),
+      h("b", { style: "color:#0d9488" }, `可导入 ${parsed.rows.length} 人`),
+      parsed.errors.length ? h("span", { style: "color:#dc2626" }, `，异常 ${parsed.errors.length} 行（异常行不会导入）`) : h("span", { class: "muted" }, "，格式检查通过"),
+      parsed.errors.length ? h("div", { class: "muted" }, parsed.errors.slice(0, 3).map((e) => `第 ${e.row_no} 行：${e.error}`).join("；")) : null);
+  }
+
+  async function downloadUserTemplate(A) {
+    try {
+      const mod = await import("https://cdn.jsdelivr.net/npm/xlsx@0.18.5/+esm");
+      const XLSX = mod.default || mod;
+      const wb = XLSX.utils.book_new();
+      const ws = XLSX.utils.aoa_to_sheet([USER_IMPORT_HEADERS]);
+      ws["!cols"] = [16, 14, 12, 20, 16].map((wch) => ({ wch }));
+      XLSX.utils.book_append_sheet(wb, ws, "导入模板");
+      const demo = XLSX.utils.aoa_to_sheet([
+        USER_IMPORT_HEADERS,
+        ["T2026003", "张敏", "teacher", "2025级护理1班", "可留空"],
+        ["S2025003", "刘洋", "student", "2025级护理1班", "可留空"],
+      ]);
+      demo["!cols"] = [16, 14, 12, 20, 16].map((wch) => ({ wch }));
+      XLSX.utils.book_append_sheet(wb, demo, "填写示例");
+      XLSX.writeFile(wb, "师生名单导入模板.xlsx", { compression: true });
+      toast("已下载 Excel 模板：第一张填数据，第二张看示例", "ok");
+    } catch (e) {
+      downloadCsv("师生名单导入模板.csv", USER_IMPORT_HEADERS, [["T2026003", "张敏", "teacher", "2025级护理1班", ""], ["S2025003", "刘洋", "student", "2025级护理1班", ""]]);
+      toast("Excel 组件加载失败，已下载 CSV 模板", "warn");
+    }
+  }
+
   function importUsers(A) {
+    let status = null;
+    const textarea = h("textarea", { class: "textarea", id: "user-import", placeholder: "T2026003,张敏,teacher,2025级护理1班,Hk2026abc\nS2025003,刘洋,student,2025级护理1班," });
+    const fileInput = h("input", { type: "file", accept: ".csv,.xlsx,.xls,text/csv", class: "hidden", onchange: async (e) => {
+      const f = e.target.files && e.target.files[0];
+      if (!f) return;
+      status.replaceChildren(h("div", { class: "small muted" }, `正在读取 ${f.name}…`));
+      try {
+        if (/\.(xlsx|xls)$/i.test(f.name)) {
+          const mod = await import("https://cdn.jsdelivr.net/npm/xlsx@0.18.5/+esm");
+          const XLSX = mod.default || mod;
+          const wb = XLSX.read(await f.arrayBuffer(), { type: "array" });
+          const sheet = wb.Sheets[wb.SheetNames[0]];
+          textarea.value = XLSX.utils.sheet_to_csv(sheet);
+        } else {
+          textarea.value = await f.text();
+        }
+        const matrix = parseCsv(textarea.value);
+        status.replaceChildren(userImportStatus(A, matrix, f.name));
+        toast(`已读取 ${f.name}`, "ok");
+      } catch (err) {
+        status.replaceChildren(h("div", { class: "small", style: "color:#dc2626" }, "文件解析失败，请确认是 Excel 或 CSV 表格"));
+        toast("文件解析失败，请另存为 xlsx 或 CSV 后重试", "err");
+      }
+    } });
+    textarea.addEventListener("input", () => {
+      if (!status) return;
+      const matrix = parseCsv(textarea.value);
+      status.replaceChildren(userImportStatus(A, matrix, ""));
+    });
+    status = h("div", { id: "user-import-status", class: "small muted" }, "可直接选择 Excel / CSV 表格，也可在下方粘贴名单。");
     A.modal({
       title: "批量导入师生名单", width: "760px",
-      body: h("div", { class: "stack" }, A.alert("字段：工号/学号、姓名、角色、班级、初始密码（可空）。角色可填 admin/academic/teacher/counselor/student 或 管理员/教务/教师/辅导员/学生；学生必须匹配已有班级。初始密码留空则自动生成。", "info"),
-        h("div", { class: "flex" }, h("button", { class: "btn btn-ghost", onclick: () => downloadCsv("用户导入模板.csv", ["工号学号", "姓名", "角色", "班级", "初始密码"], []) }, "下载模板")),
-        h("textarea", { class: "textarea", id: "user-import", placeholder: "T2026003,张敏,teacher,2025级护理1班,Hk2026abc\nS2025003,刘洋,student,2025级护理1班," })),
-      footer: [h("button", { class: "btn btn-primary", onclick: async () => {
+      body: h("div", { class: "stack" }, A.alert("字段：工号/学号、姓名、角色、班级、初始密码（可空）。角色可填 admin/academic/teacher/counselor/student 或 管理员/教务/教师/辅导员/学生；学生必须匹配已有班级。初始密码留空则自动生成。支持 Excel（.xlsx/.xls）和 CSV，系统会按表头自动对应字段。", "info"),
+        h("div", { class: "flex" },
+          h("button", { class: "btn btn-ghost", onclick: () => downloadUserTemplate(A) }, "下载 Excel 模板"),
+          h("label", { class: "btn btn-primary" }, "选择 Excel / CSV", fileInput)),
+        status,
+        textarea),
+      footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "取消"),
+        h("button", { class: "btn btn-primary", onclick: async () => {
           const text = document.getElementById("user-import").value.trim();
-          if (!text) return toast("请粘贴名单", "err");
-          const roleMap = { "管理员": "admin", "教务": "academic", "教师": "teacher", "辅导员": "counselor", "学生": "student" };
-          const rows = parseCsv(text).map((r) => {
-            const [login_no, full_name, roleRaw, cls, password] = r.map((x) => String(x || "").trim());
-            const role = roleMap[roleRaw] || roleRaw;
-            return { login_no, full_name, role, class_id: cls ? (A.store.classes.find((c) => c.name === cls)?.id || null) : null, password: password || null, must_change_password: true };
-          }).filter((r) => r.login_no && r.full_name);
-          if (!rows.length) return toast("没有可导入的有效行", "err");
+          if (!text) return toast("请选择 Excel / CSV，或粘贴名单", "err");
+          const parsed = parseUserImportRows(A, parseCsv(text));
+          if (!parsed.rows.length) return toast(parsed.errors[0]?.error || "没有可导入的有效行", "err");
+          const clientErrors = parsed.errors;
           try {
             if (A.demo) {
               const added = [];
-              rows.forEach((r, i) => {
-                if (!["admin", "academic", "teacher", "counselor", "student"].includes(r.role)) return;
+              parsed.rows.forEach((r, i) => {
                 added.push({ id: "imp-user-" + Date.now() + i, ...r, password: undefined, email: `${r.login_no.toLowerCase()}@health.local`, is_active: true, must_change_password: true });
               });
               A.store.users.push(...added);
               A.demoLog("导入", "用户", `${added.length} 人`);
-              A.closeModal(); A.render(); return toast(`已导入 ${added.length} 人，首次登录需改密`, "ok");
+              A.closeModal(); A.render();
+              return toast(clientErrors.length ? `已导入 ${added.length} 人，${clientErrors.length} 行因格式问题跳过` : `已导入 ${added.length} 人，首次登录需改密`, clientErrors.length ? "warn" : "ok");
             }
-            const res = await A.invoke("admin-users", { action: "batch", rows });
+            const res = await A.invoke("admin-users", { action: "batch", rows: parsed.rows });
             await A.hydrate();
             A.closeModal(); A.render();
             const d = res.data;
             const createdRows = (d.created || []).map((x) => [x.login_no, x.temp_password]);
+            const allErrors = [...clientErrors, ...(d.errors || [])];
+            const failed = Number(d.failed || 0) + clientErrors.length;
             A.modal({
-              title: `导入完成：成功 ${d.success} / 失败 ${d.failed}`, width: "720px",
+              title: `导入完成：成功 ${d.success} / 失败 ${failed}`, width: "720px",
               body: h("div", { class: "stack" },
-                d.failed ? A.alert(`有 ${d.failed} 行未导入，请按报告修正后重试。`, "warn") : A.alert("全部导入成功。临时密码只显示这一次。", "ok"),
+                failed ? A.alert(`有 ${failed} 行未导入，请按报告修正后重试。`, "warn") : A.alert("全部导入成功。临时密码只显示这一次。", "ok"),
                 createdRows.length ? table([
                   { title: "工号/学号", key: "0" },
                   { title: "临时密码", key: "1" },
                 ], createdRows.map((r) => ({ 0: r[0], 1: r[1] }))) : null,
-                (d.errors || []).length ? table([
+                allErrors.length ? table([
                   { title: "行号", key: "row_no" }, { title: "工号/学号", key: "login_no" }, { title: "原因", key: "error" },
-                ], d.errors) : null),
+                ], allErrors) : null),
               footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "关闭"),
                 h("button", { class: "btn btn-primary", onclick: () => downloadCsv("导入结果.csv", ["工号学号", "临时密码"], createdRows) }, "下载账号密码")],
             });
