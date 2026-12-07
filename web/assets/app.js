@@ -573,6 +573,58 @@
       return (this.store.notifications || []).filter((n) => !n.audience || n.audience.includes(role));
     },
 
+    async markNotificationRead(n) {
+      if (!n || n.read_at) return;
+      const now = new Date().toISOString();
+      n.read_at = now;
+      this.render();
+      if (this.demo || !this.client) return;
+      try {
+        const { error } = await this.client.from("notifications").update({ read_at: now }).eq("id", n.id);
+        if (error) throw error;
+      } catch (e) {
+        toast(this.humanError(e), "err");
+      }
+    },
+
+    async markAllNotificationsRead() {
+      const now = new Date().toISOString();
+      const unread = this.visibleNotifications().filter((n) => !n.read_at);
+      if (!unread.length) return 0;
+      unread.forEach((n) => { n.read_at = now; });
+      this.render();
+      if (this.demo || !this.client) return unread.length;
+      try {
+        const { error } = await this.client.from("notifications")
+          .update({ read_at: now })
+          .eq("user_id", this.profile.id)
+          .is("read_at", null);
+        if (error) throw error;
+      } catch (e) {
+        toast(this.humanError(e), "err");
+      }
+      return unread.length;
+    },
+
+    async deleteNotification(n) {
+      if (!n) return false;
+      if (this.demo || !this.client) {
+        this.store.notifications = (this.store.notifications || []).filter((x) => x.id !== n.id);
+        this.render();
+        return true;
+      }
+      try {
+        const { error } = await this.client.from("notifications").delete().eq("id", n.id).eq("user_id", this.profile.id);
+        if (error) throw error;
+        this.store.notifications = (this.store.notifications || []).filter((x) => x.id !== n.id);
+        this.render();
+        return true;
+      } catch (e) {
+        toast(this.humanError(e), "err");
+        return false;
+      }
+    },
+
     isAdmin() { return this.profile?.role === "admin"; },
     isAcademic() { return ["admin", "academic"].includes(this.profile?.role); },
     isTeacher() { return this.profile?.role === "teacher"; },

@@ -3666,6 +3666,13 @@
     }, "删除");
   }
 
+  function removeNotification(A, n) {
+    confirm(A, "删除这条站内信？", `「${n.title}」删除后不可恢复，也不影响已发送批次的统计。`, async () => {
+      const done = await A.deleteNotification(n);
+      if (done) toast("站内信已删除", "ok");
+    }, "删除");
+  }
+
   A.views.notifications = function (A) {
     const list = A.visibleNotifications();
     const canSend = A.canSendNotifications();
@@ -3673,7 +3680,10 @@
     const sent = A.sentBatches || [];
     return h("div", {},
       page("站内信", "审批、SLA 超时、任务与系统提醒；管理员可按批次管理已发内容", [
-        h("button", { class: "btn btn-ghost", onclick: () => { list.forEach((n) => n.read_at = new Date().toISOString()); A.demoLog("已读", "站内信", "全部标记已读"); A.render(); toast("已全部标记为已读", "ok"); } }, "全部已读"),
+        h("button", { class: "btn btn-ghost", onclick: async () => {
+          const count = await A.markAllNotificationsRead();
+          toast(count ? `已将 ${count} 条站内信标记为已读` : "没有未读站内信", count ? "ok" : "info");
+        } }, "全部已读"),
         canSend ? h("button", { class: "btn btn-primary", onclick: () => notificationForm(A) }, "发送站内信") : null,
         A.isAdmin() ? h("button", { class: "btn btn-ghost", onclick: () => senderModal(A) }, "发放人员") : null,
       ]),
@@ -3682,7 +3692,9 @@
           h("span", { class: "t-dot " + (n.category === "repair" ? "red" : n.category === "schedule" ? "blue" : "") }),
           h("div", { class: "t-body" }, h("b", {}, n.title), h("span", {}, n.body)),
           h("span", { class: "t-time" }, fmtDateTime(n.created_at)),
-          h("button", { class: "btn btn-sm btn-ghost", onclick: () => { n.read_at = new Date().toISOString(); A.go((n.ref || "#/notifications").replace("#/", "")); } }, "查看"))) : A.empty("暂无站内信")), { sub: `${list.filter((n) => !n.read_at).length} 条未读` }),
+          h("div", { class: "flex", style: "gap:6px" },
+            h("button", { class: "btn btn-sm btn-ghost", onclick: async () => { await A.markNotificationRead(n); A.go((n.ref || "#/notifications").replace("#/", "")); } }, "查看"),
+            h("button", { class: "btn btn-sm btn-danger", onclick: () => removeNotification(A, n) }, "删除")))) : A.empty("暂无站内信")), { sub: `${list.filter((n) => !n.read_at).length} 条未读` }),
       canSend ? card("已发送", sent.length ? table([
         { title: "标题", render: (x) => h("div", {}, h("b", {}, x.title), h("div", { class: "small muted" }, String(x.body || "").slice(0, 50))) },
         { title: "发送人", render: (x) => x.publisher_name || "—" },
