@@ -15,6 +15,7 @@ Deno.serve((req) =>
       semester_id?: string;
       file_name?: string;
       rows?: Record<string, unknown>[];
+      replace_class?: boolean;
     }>(req);
     assertActor(body.actor_uid, profile);
 
@@ -32,6 +33,7 @@ Deno.serve((req) =>
       p_semester: semesterId,
       p_file_name: body.file_name ?? "课表导入",
       p_rows: rows,
+      p_replace_class: body.replace_class === true,
     });
 
     if (error) {

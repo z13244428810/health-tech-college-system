@@ -1583,7 +1583,8 @@
             h("span", {}, `${s.teacher_name || st.users.find((u) => u.id === s.teacher_id)?.full_name || "未指定教师"} · ${s.room_text || s.room_name || ""}`),
             h("span", {}, s.class_name || st.classes.find((c) => c.id === s.class_id)?.name || ""),
             h("span", { class: "small", style: "opacity:.65" }, scheduleWeekText(s)),
-            linked ? h("span", { class: "small", style: "color:var(--brand)" }, `→ ${fmtDate(linked.target_date).slice(5)} ${String(linked.target_start).slice(0,5)}`) : null);
+            linked ? h("span", { class: "small", style: "color:var(--brand)" }, `→ ${fmtDate(linked.target_date).slice(5)} ${String(linked.target_start).slice(0,5)}`) : null,
+            A.isAdmin() && A.canOperate("schedule") ? h("button", { class: "slot-del", title: "删除这条课表", onclick: (e) => { e.stopPropagation(); deleteSchedule(A, s); } }, "×") : null);
           }));
         })
       )))
@@ -1593,6 +1594,7 @@
       page("课表", "学期隔离；调窜课审批期间按“班级 + 教师”冻结", [
         A.canOperate("schedule") ? h("button", { class: "btn btn-ghost", onclick: () => downloadCsv("课表导入模板.csv", ["学期", "周次", "星期", "节次", "开始时间", "结束时间", "班级", "课程", "教师工号", "教室"], []) }, "下载模板") : null,
         A.canOperate("schedule") ? h("button", { class: "btn btn-ghost", onclick: () => importSchedule(A) }, "导入课表") : null,
+        A.isAdmin() && A.canOperate("schedule") ? h("button", { class: "btn btn-danger btn-ghost", onclick: () => clearSemesterSchedules(A) }, "清空当前学期") : null,
         A.isStudent() ? null : h("button", { class: "btn btn-ghost", onclick: () => exportSchedule(A) }, "导出 Excel"),
       ]),
       freeze.length ? A.alert(`冻结提醒：${freeze.map((x) => `${x.class_name} / ${x.teacher_name}`).join("；")} 存在待审批调窜课，冻结期内导入与冲突特批均需管理员确认，且不得绕过冻结。`, "warn") : null,
@@ -1661,6 +1663,28 @@
       A.render();
       toast(`当前教学周已设为第 ${value} 周`, "ok");
     } catch (e) { toast(A.humanError(e), "err"); }
+  }
+
+  function deleteSchedule(A, s) {
+    const title = `${s.course_name} · ${s.class_name || ""} · 周${"一二三四五六日"[Number(s.weekday || 1) - 1] || "一"} ${schedulePeriodKey(s) || ""}`;
+    confirm(A, "删除这条课表？", `${title}。删除后立即从课表移除；如果有关联的调窜申请，会同步取消。管理员操作会留痕。`, () => {
+      A.action({
+        fn: "schedule-admin", body: { action: "delete", schedule_id: s.id },
+        demo: () => { A.store.schedules = A.store.schedules.filter((x) => x.id !== s.id); },
+        action: "删除", module: "课表", detail: title, success: "课表已删除",
+      });
+    }, "删除");
+  }
+
+  function clearSemesterSchedules(A) {
+    const rows = (A.store.schedules || []).filter((s) => !s.semester_id || s.semester_id === A.currentSemesterId);
+    confirm(A, "清空当前学期全部课表？", `将删除 ${A.currentSemesterName || "当前学期"} 的 ${rows.length} 条课表，并同步取消该学期关联的调窜申请与生效记录。此操作不可恢复，确认后才会执行。`, () => {
+      A.action({
+        fn: "schedule-admin", body: { action: "clear", semester_id: A.currentSemesterId, class_id: null },
+        demo: () => { A.store.schedules = A.store.schedules.filter((x) => x.semester_id && x.semester_id !== A.currentSemesterId); },
+        action: "清空", module: "课表", detail: `${A.currentSemesterName || "当前学期"} ${rows.length} 条`, success: "当前学期课表已清空",
+      });
+    }, "确认清空");
   }
 
   function approveConflict(A, c) {
@@ -1860,6 +1884,7 @@
       selectOptions(A.store.users.filter((u) => u.role === "teacher").map((u) => ({ value: u.id, label: `${u.full_name} · ${u.login_no}` })), "", "未指定教师（保留姓名，可后补账号）"));
     const defaultClass = h("select", { class: "select", id: "schedule-default-class" },
       selectOptions(A.store.classes.map((c) => ({ value: c.id, label: c.name })), "", "按表格标题识别班级"));
+    const replaceClass = h("input", { type: "checkbox", id: "schedule-replace-class", checked: true });
     const textarea = h("textarea", { class: "textarea", id: "schedule-import", placeholder: "学期,周次,星期,节次,开始时间,结束时间,班级,课程,教师工号,教室\n2026-2027-1,1-18,1,1-2,08:00,09:40,2025级护理1班,基础护理学,T2026001,A101" });
     const file = h("input", { type: "file", accept: ".csv,.xlsx,.xls,text/csv", class: "hidden", onchange: async (e) => {
       const f = e.target.files && e.target.files[0]; if (!f) return;
@@ -1894,6 +1919,8 @@
           h("label", { class: "btn btn-ghost" }, "选择 Excel / CSV", file)),
         field("表格标题未识别班级时，统一指定", defaultClass),
         field("表格未写教师时，统一指定（可留空，之后补）", defaultTeacher),
+        A.isAdmin() ? h("label", { class: "flex small", style: "gap:8px;align-items:center;cursor:pointer;padding:2px 0" },
+          replaceClass, h("span", {}, "按班级整表覆盖：导入前先清空该班原有课表，避免重复叠加")) : null,
         textarea),
       footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "取消"),
         h("button", { class: "btn btn-primary", onclick: async () => {
@@ -1902,6 +1929,15 @@
           if (!parsed.rows.length) return toast(parsed.errors[0]?.error || "没有可导入的有效行", "err");
           try {
             if (A.demo) {
+              const replaceOn = A.isAdmin() && !!document.getElementById("schedule-replace-class")?.checked;
+              const target = parsed.rows[0] || {};
+              if (replaceOn) {
+                A.store.schedules = A.store.schedules.filter((x) => !(
+                  x.semester_id === A.currentSemesterId
+                  && ((target.class_id && x.class_id === target.class_id)
+                    || (target.class_name && (x.class_name === target.class_name || A.store.classes.find((c) => c.id === x.class_id)?.name === target.class_name))
+                )));
+              }
               parsed.rows.forEach((r, i) => {
                 let cls = A.store.classes.find((c) => c.id === r.class_id)
                   || A.store.classes.find((c) => c.name === r.class_name);
@@ -1921,7 +1957,8 @@
               } else toast(`已导入 ${parsed.rows.length} 条课表`, "ok");
               return;
             }
-            const res = await A.invoke("schedule-import", { semester_id: A.currentSemesterId, file_name: file.files?.[0]?.name || "课表导入", rows: parsed.rows });
+            const replaceOn = A.isAdmin() && !!document.getElementById("schedule-replace-class")?.checked;
+            const res = await A.invoke("schedule-import", { semester_id: A.currentSemesterId, file_name: file.files?.[0]?.name || "课表导入", rows: parsed.rows, replace_class: replaceOn });
             await A.hydrate(); A.closeModal(); A.render();
             const d = res.data;
             A.modal({ title: "课表导入完成", width: "640px",

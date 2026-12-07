@@ -353,12 +353,14 @@ table.data .strong { font-weight: 600; }
 .schedule th { background: #f8fafc; color: var(--muted); font-weight: 600; height: 38px; }
 .schedule td { height: 96px; }
 .schedule .period { background: #f8fafc; color: var(--muted); text-align: center; width: 76px; font-size: 11px; }
-.slot { border-radius: 7px; padding: 7px 8px; height: 100%; background: #f0fdfa; border-left: 3px solid var(--brand-600); }
+.slot { position: relative; border-radius: 7px; padding: 7px 8px; height: 100%; background: #f0fdfa; border-left: 3px solid var(--brand-600); }
 .slot b { display: block; font-size: 12px; line-height: 1.35; }
 .slot span { display: block; color: var(--muted); font-size: 11px; margin-top: 3px; }
 .slot.conflict { background: #fef2f2; border-left-color: var(--danger); }
 .slot.override { background: #fffbeb; border-left-color: var(--accent); }
 .slot .slot-tag { float: right; font-size: 9px; padding: 0 4px; border-radius: 3px; background: #fff; color: var(--brand-700); }
+.slot .slot-del { position: absolute; top: 3px; right: 3px; width: 17px; height: 17px; padding: 0; border: 1px solid #fecaca; border-radius: 4px; background: #fff; color: #b91c1c; font-size: 12px; line-height: 15px; cursor: pointer; opacity: .75; }
+.slot .slot-del:hover { opacity: 1; background: #fef2f2; }
 
 /* ---------- 看板 ---------- */
 .kanban { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }

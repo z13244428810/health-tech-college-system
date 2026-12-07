@@ -103,3 +103,6 @@ verify_jwt = false
 
 [functions.asset-loan-step]
 verify_jwt = true
+
+[functions.schedule-admin]
+verify_jwt = true
