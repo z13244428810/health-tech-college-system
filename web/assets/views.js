@@ -1593,7 +1593,7 @@
       page("课表", "学期隔离；调窜课审批期间按“班级 + 教师”冻结", [
         A.canOperate("schedule") ? h("button", { class: "btn btn-ghost", onclick: () => downloadCsv("课表导入模板.csv", ["学期", "周次", "星期", "节次", "开始时间", "结束时间", "班级", "课程", "教师工号", "教室"], []) }, "下载模板") : null,
         A.canOperate("schedule") ? h("button", { class: "btn btn-ghost", onclick: () => importSchedule(A) }, "导入课表") : null,
-        A.isStudent() ? null : h("button", { class: "btn btn-ghost", onclick: () => exportSchedule(A) }, "导出"),
+        A.isStudent() ? null : h("button", { class: "btn btn-ghost", onclick: () => exportSchedule(A) }, "导出 Excel"),
       ]),
       freeze.length ? A.alert(`冻结提醒：${freeze.map((x) => `${x.class_name} / ${x.teacher_name}`).join("；")} 存在待审批调窜课，冻结期内导入与冲突特批均需管理员确认，且不得绕过冻结。`, "warn") : null,
       h("div", { class: "card mt-16" },
@@ -1842,7 +1842,7 @@
           const sheet = wb.Sheets[wb.SheetNames[0]];
           gridMatrix = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: false, defval: "" });
           textarea.__gridMatrix = gridMatrix;
-          const isGrid = gridMatrix.some((row) => row.some((cell) => /星期[一二三四五六日天]|周[一二三四五六日天]/.test(String(cell || ""))));
+          const isGrid = gridMatrix.some((row) => row.filter((cell) => /星期[一二三四五六日天]|周[一二三四五六日天]/.test(String(cell || ""))).length >= 2);
           if (isGrid) {
             textarea.value = "（已读取 Excel 周课表格：同一格内可有多门课，点击“开始导入”自动拆分）";
             toast("已识别为周课表格，同一单元格多门课会分开导入", "ok");
@@ -1898,12 +1898,80 @@
     });
   }
 
-  function exportSchedule(A) {
-    const rows = A.store.schedules;
-    downloadCsv("课表.csv", ["学期", "周次", "星期", "节次", "开始", "结束", "班级", "课程", "教师", "教室"],
-      rows.map((s) => [A.currentSemesterName, `${s.weeks_start || 1}-${s.weeks_end || 20}`, s.weekday, schedulePeriodKey(s), s.start_time, s.end_time, A.store.classes.find((c) => c.id === s.class_id)?.name || "", s.course_name, s.teacher_name, s.room_text]));
-    A.demoLog("导出", "课表", `${rows.length} 行`);
-    toast("已导出课表", "ok");
+  async function exportSchedule(A) {
+    const semesterId = A.currentSemesterId;
+    const rows = (A.store.schedules || []).filter((s) => !s.semester_id || s.semester_id === semesterId);
+    const pName = (id) => (A.store.users || []).find((x) => x.id === id);
+    const cName = (id) => (A.store.classes || []).find((x) => x.id === id)?.name || "";
+    const detailHeader = ["学期", "周次", "星期", "节次", "开始时间", "结束时间", "班级", "课程名称", "教师工号", "教室"];
+    const detailRows = rows.map((s) => [
+      A.currentSemesterName || "2026-2027-1",
+      `${s.weeks_start || 1}-${Math.min(20, s.weeks_end || 20)}`,
+      `星期${"一二三四五六日"[Number(s.weekday || 1) - 1] || "一"}`,
+      schedulePeriodKey(s) || "1-2",
+      String(s.start_time || "").slice(0, 5),
+      String(s.end_time || "").slice(0, 5),
+      cName(s.class_id),
+      s.course_name,
+      pName(s.teacher_id)?.login_no || "",
+      s.room_text || "",
+    ]);
+
+    if (!rows.length) {
+      toast("当前学期没有可导出的课表", "err");
+      return;
+    }
+
+    try {
+      const mod = await import("https://cdn.jsdelivr.net/npm/xlsx@0.18.5/+esm");
+      const XLSX = mod.default || mod;
+      const wb = XLSX.utils.book_new();
+
+      // 第一张表严格使用导入模板字段，导出后可直接再次导入
+      const detail = XLSX.utils.aoa_to_sheet([detailHeader, ...detailRows]);
+      detail["!cols"] = [14, 10, 8, 8, 10, 10, 18, 20, 12, 18].map((wch) => ({ wch }));
+      XLSX.utils.book_append_sheet(wb, detail, "课表明细");
+
+      // 第二张表还原周课表视图，便于直接查看和打印
+      const days = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"];
+      const groups = new Map();
+      rows.forEach((s) => {
+        const start = String(s.start_time || "").slice(0, 5);
+        const end = String(s.end_time || "").slice(0, 5);
+        const period = schedulePeriodKey(s) || "1-2";
+        const key = `${period}|${start}|${end}`;
+        if (!groups.has(key)) groups.set(key, { period, start, end, cells: days.map(() => []) });
+        const item = groups.get(key);
+        const cls = cName(s.class_id);
+        const teacher = pName(s.teacher_id);
+        const block = [
+          s.course_name,
+          s.room_text || "",
+          teacher?.login_no ? `教师: ${teacher.login_no}` : (s.teacher_name ? `教师: ${s.teacher_name}` : ""),
+          cls,
+          `[${s.weeks_start || 1}-${Math.min(20, s.weeks_end || 20)}周][${schedulePeriodKey(s) || "1-2"}节]`,
+        ].filter(Boolean).join("\n");
+        const idx = Math.max(0, Math.min(6, Number(s.weekday || 1) - 1));
+        item.cells[idx].push(block);
+      });
+      const sorted = [...groups.values()].sort((a, b) => String(a.start).localeCompare(String(b.start)));
+      const grid = [["节次 / 时间", ...days]];
+      sorted.forEach((g) => {
+        grid.push([`第${g.period}节 ${g.start}-${g.end}`, ...g.cells.map((blocks) => blocks.join("\n"))]);
+      });
+      const sheet = XLSX.utils.aoa_to_sheet(grid);
+      sheet["!cols"] = [18, 24, 24, 24, 24, 24, 24, 24].map((wch) => ({ wch }));
+      XLSX.utils.book_append_sheet(wb, sheet, "周课表");
+
+      XLSX.writeFile(wb, `课表_${A.currentSemesterName}_${new Date().toISOString().slice(0, 10)}.xlsx`, { compression: true });
+      A.demoLog("导出", "课表", `${rows.length} 行 Excel`);
+      toast("已导出 Excel：第一张“课表明细”可直接重新导入，第二张为周课表", "ok");
+    } catch (e) {
+      // 离线或 CDN 不可用时退回同字段 CSV，仍保证能重新导入
+      downloadCsv(`课表_${A.currentSemesterName}_导入格式.csv`, detailHeader, detailRows);
+      A.demoLog("导出", "课表", `${rows.length} 行 CSV`);
+      toast("Excel 组件加载失败，已导出可直接导入的 CSV", "warn");
+    }
   }
 
   /* ---------------- 调窜课 ---------------- */
