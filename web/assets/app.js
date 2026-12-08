@@ -422,6 +422,7 @@
       const pwd2 = h("input", { class: "input", type: "password", placeholder: "再次输入", id: "new-pwd2" });
       this.modal({
         title: "修改登录密码",
+        system: true,
         body: h("div", { class: "stack" },
           h("div", { class: "alert info" }, h("span", { class: "a-ico" }, "ⓘ"), h("div", {}, `当前账号：${this.profile.full_name} · ${this.profile.login_no}`)),
           h("div", { class: "field" }, h("label", {}, "当前密码"), oldPwd),
@@ -458,6 +459,7 @@
       const pwd2 = h("input", { class: "input", type: "password", placeholder: "再次输入", id: "new-pwd2" });
       this.modal({
         title: "首次登录 · 请修改密码",
+        system: true,
         body: h("div", { class: "stack" },
           h("div", { class: "alert info" }, h("span", { class: "a-ico" }, "ⓘ"), h("div", {}, "根据安全策略，首次登录必须设置新密码后才能进入系统。")),
           h("div", { class: "field" }, h("label", {}, "新密码"), pwd),
@@ -741,7 +743,7 @@
       return h("div", { class: "toolbar" }, children);
     },
 
-    modal({ title, body, footer, width, dismissible = true }) {
+    modal({ title, body, footer, width, dismissible = true, system = false }) {
       this.closeModal();
       const mask = h("div", { class: "modal-mask", onclick: (e) => { if (dismissible && e.target === mask) this.closeModal(); } },
         h("div", { class: "modal", style: width ? `width:${width}` : null },
@@ -749,7 +751,7 @@
           h("div", { class: "modal-body" }, body),
           footer ? h("div", { class: "modal-foot" }, footer) : null));
       document.getElementById("modal-root").appendChild(mask);
-      this.applyViewOnly(mask);
+      if (!system) this.applyViewOnly(mask);
     },
 
     // 查看权限只读：隐藏会改数据的按钮；详情、导出、筛选等只读按钮保留。
