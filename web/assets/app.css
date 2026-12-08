@@ -396,12 +396,12 @@ table.data .strong { font-weight: 600; }
 
 /* ---------- 弹窗/提示 ---------- */
 .modal-mask { position: fixed; inset: 0; background: rgba(15, 23, 42, .45); backdrop-filter: blur(3px); z-index: 100; display: grid; place-items: center; padding: 20px; }
-.modal { width: min(720px, 96vw); max-height: 88vh; overflow: auto; background: #fff; border-radius: 14px; box-shadow: 0 30px 80px rgba(2, 6, 23, .35); }
-.modal-head { padding: 18px 22px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 10px; position: sticky; top: 0; background: #fff; z-index: 2; }
+.modal { width: min(720px, 96vw); max-height: 88vh; max-height: calc(100dvh - 32px); overflow: hidden; background: #fff; border-radius: 14px; box-shadow: 0 30px 80px rgba(2, 6, 23, .35); display: flex; flex-direction: column; }
+.modal-head { padding: 18px 22px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 10px; position: sticky; top: 0; background: #fff; z-index: 2; flex: 0 0 auto; }
 .modal-head h3 { margin: 0; font-size: 17px; }
 .modal-head .x { margin-left: auto; border: 0; background: #f1f5f9; width: 30px; height: 30px; border-radius: 8px; }
-.modal-body { padding: 22px; }
-.modal-foot { padding: 14px 22px; border-top: 1px solid var(--line); display: flex; justify-content: flex-end; gap: 8px; position: sticky; bottom: 0; background: #fff; }
+.modal-body { padding: 22px; overflow: auto; flex: 1 1 auto; min-height: 0; }
+.modal-foot { padding: 14px 22px; border-top: 1px solid var(--line); display: flex; justify-content: flex-end; gap: 8px; position: sticky; bottom: 0; background: #fff; flex: 0 0 auto; }
 .toast-root { position: fixed; right: 20px; bottom: 20px; z-index: 200; display: grid; gap: 8px; }
 .toast { background: #0f172a; color: #fff; padding: 11px 16px; border-radius: 9px; font-size: 13px; box-shadow: 0 12px 30px rgba(2, 6, 23, .3); animation: toastIn .2s ease; max-width: 360px; }
 .toast.ok { background: #065f46; }

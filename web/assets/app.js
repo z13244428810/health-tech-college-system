@@ -479,7 +479,7 @@
               this.toast("密码已更新", "ok");
             }
             this.closeModal();
-          } }, "保存并进入"),
+          } }, "保存新密码并进入"),
         ],
         dismissible: false,
       });
