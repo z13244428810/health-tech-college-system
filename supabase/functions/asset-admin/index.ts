@@ -178,6 +178,115 @@ async function updateAsset(db: ReturnType<typeof serviceClient>, id: string, inp
   };
 }
 
+async function assignAssetRoom(
+  db: ReturnType<typeof serviceClient>,
+  id: string,
+  fromRoomId: string | null,
+  toRoomId: string | null,
+) {
+  const { data: asset, error: assetError } = await db.from("assets")
+    .select("id, code, name, quantity, room_id").eq("id", id).maybeSingle();
+  if (assetError) throw new HttpError(500, "INTERNAL", `读取资产失败：${assetError.message}`);
+  if (!asset) throw new HttpError(404, "NOT_FOUND", "资产不存在或已删除");
+
+  const { data: distData, error: distError } = await db.from("room_assets")
+    .select("room_id, qty, reserved_qty").eq("asset_id", id);
+  if (distError) throw new HttpError(500, "INTERNAL", `读取房间库存失败：${distError.message}`);
+  const dists = distData ?? [];
+
+  if (toRoomId) {
+    const { data: room } = await db.from("rooms").select("id, name")
+      .eq("id", toRoomId).is("deleted_at", null).maybeSingle();
+    if (!room) throw new HttpError(422, "BUSINESS_RULE", "目标房间不存在或已删除");
+  }
+
+  if (fromRoomId) {
+    if (String(fromRoomId) === String(toRoomId || "")) {
+      return { asset_id: id, from_room_id: fromRoomId, to_room_id: toRoomId, moved_qty: 0 };
+    }
+    const dist = dists.find((row: any) => String(row.room_id) === String(fromRoomId));
+    if (!dist) throw new HttpError(422, "BUSINESS_RULE", "该房间没有对应的资产库存，请刷新后重试");
+    const reserved = Number(dist.reserved_qty ?? 0);
+    if (reserved > 0) {
+      throw new HttpError(422, "BUSINESS_RULE", `该房间有 ${reserved} 件借出预占，请先处理借出再调整房间`);
+    }
+    const movedQty = Number(dist.qty ?? 0);
+    const target = toRoomId ? dists.find((row: any) => String(row.room_id) === String(toRoomId)) : null;
+
+    // 先移除原房间再并入目标房间：room_assets 触发器要求 Σqty ≤ assets.quantity，
+    // 若先加目标再删来源，满量资产会在中间状态被触发器拦下。
+    const { error: removeError } = await db.from("room_assets").delete()
+      .eq("asset_id", id).eq("room_id", fromRoomId);
+    if (removeError) throw new HttpError(500, "INTERNAL", `移除原房间库存失败：${removeError.message}`);
+
+    if (toRoomId) {
+      const writeError = target
+        ? (await db.from("room_assets").update({
+          qty: Number(target.qty ?? 0) + movedQty,
+          updated_at: new Date().toISOString(),
+        }).eq("asset_id", id).eq("room_id", toRoomId)).error
+        : (await db.from("room_assets").insert({
+          room_id: toRoomId, asset_id: id, qty: movedQty, reserved_qty: 0,
+        })).error;
+      if (writeError) {
+        // 补偿：目标写入失败时把原房间库存放回去，避免资产凭空少一件。
+        await db.from("room_assets").insert({
+          room_id: fromRoomId, asset_id: id, qty: movedQty, reserved_qty: 0,
+        });
+        throw new HttpError(500, "INTERNAL", `写入目标房间库存失败：${writeError.message}`);
+      }
+    }
+
+    if (String(asset.room_id || "") === String(fromRoomId)) {
+      await db.from("assets").update({ room_id: toRoomId, updated_at: new Date().toISOString() }).eq("id", id);
+    }
+    return { asset_id: id, from_room_id: fromRoomId, to_room_id: toRoomId, moved_qty: movedQty };
+  }
+
+  if (dists.length > 0) {
+    throw new HttpError(422, "BUSINESS_RULE", "该资产已有房间库存，请从对应房间行移动");
+  }
+  if (!toRoomId) {
+    return { asset_id: id, from_room_id: null, to_room_id: null, moved_qty: 0 };
+  }
+  const quantity = Number(asset.quantity ?? 0);
+  if (quantity <= 0) throw new HttpError(422, "BUSINESS_RULE", "资产数量为 0，无法分配房间");
+  const { error: insertError } = await db.from("room_assets").insert({
+    room_id: toRoomId, asset_id: id, qty: quantity, reserved_qty: 0,
+  });
+  if (insertError) throw new HttpError(500, "INTERNAL", `写入房间库存失败：${insertError.message}`);
+  await db.from("assets").update({ room_id: toRoomId, updated_at: new Date().toISOString() }).eq("id", id);
+  return { asset_id: id, from_room_id: null, to_room_id: toRoomId, moved_qty: quantity };
+}
+
+async function deleteAssets(
+  db: ReturnType<typeof serviceClient>,
+  ids: string[],
+) {
+  const { data: assets, error: loadError } = await db.from("assets")
+    .select("id, code, name").in("id", ids);
+  if (loadError) throw new HttpError(500, "INTERNAL", `读取资产失败：${loadError.message}`);
+  if (!assets?.length) throw new HttpError(404, "NOT_FOUND", "选中的资产不存在或已删除");
+
+  const { data: loanItems, error: itemsError } = await db.from("asset_loan_items")
+    .select("id, asset_id, asset_loans(status, returned_at)").in("asset_id", ids);
+  if (itemsError) throw new HttpError(500, "INTERNAL", `读取借出记录失败：${itemsError.message}`);
+  const active = (loanItems ?? []).filter((row: any) => {
+    const loan = Array.isArray(row.asset_loans) ? row.asset_loans[0] : row.asset_loans;
+    return !["returned", "rejected", "cancelled"].includes(loan?.status);
+  });
+  if (active.length > 0) {
+    throw new HttpError(422, "BUSINESS_RULE", `选中的资产还有 ${active.length} 条未结束的借出记录，请先归还或驳回后再删除`);
+  }
+  if ((loanItems ?? []).length > 0) {
+    const { error: cleanError } = await db.from("asset_loan_items").delete().in("asset_id", ids);
+    if (cleanError) throw new HttpError(500, "INTERNAL", `清理借出历史失败：${cleanError.message}`);
+  }
+  const { error: deleteError } = await db.from("assets").delete().in("id", ids);
+  if (deleteError) throw new HttpError(422, "BUSINESS_RULE", `批量删除失败：${deleteError.message}`);
+  return assets;
+}
+
 Deno.serve((req) =>
   handle(req, async (req, requestId) => {
     const { profile, db } = await requireUser(req);
@@ -187,6 +296,9 @@ Deno.serve((req) =>
       action?: string;
       asset?: AssetInput;
       asset_id?: string;
+      asset_ids?: string[];
+      from_room_id?: string | null;
+      to_room_id?: string | null;
     }>(req);
     assertActor(body.actor_uid, profile);
 
@@ -246,6 +358,32 @@ Deno.serve((req) =>
           entityId: id, detail: { code: asset.code, name: asset.name }, ip: clientIp(req),
         });
         return ok({ deleted: true, asset_id: id }, requestId);
+      }
+
+      case "assign_room": {
+        const id = String(body.asset_id ?? "");
+        assert(id, "缺少 asset_id");
+        const fromRoomId = body.from_room_id ? String(body.from_room_id) : null;
+        const toRoomId = body.to_room_id ? String(body.to_room_id) : null;
+        const result = await assignAssetRoom(db, id, fromRoomId, toRoomId);
+        await writeLog(db, {
+          actor: profile, action: "move", module: "asset", entity: "asset",
+          entityId: id, detail: result, ip: clientIp(req),
+        });
+        return ok(result, requestId);
+      }
+
+      case "delete_batch": {
+        const ids = [...new Set((body.asset_ids ?? []).map((x) => String(x || "")).filter(Boolean))];
+        assert(ids.length > 0, "请选择要删除的资产");
+        assert(ids.length <= 500, "单次最多批量删除 500 项资产");
+        const assets = await deleteAssets(db, ids);
+        await writeLog(db, {
+          actor: profile, action: "delete", module: "asset", entity: "assets",
+          detail: { count: assets.length, assets: assets.map((a: any) => ({ id: a.id, code: a.code, name: a.name })) },
+          ip: clientIp(req),
+        });
+        return ok({ deleted: assets.length, assets }, requestId);
       }
 
       default:

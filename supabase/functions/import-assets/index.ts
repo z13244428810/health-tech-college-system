@@ -15,6 +15,7 @@ interface AssetRow {
   unit_price?: number | string;
   quantity?: number | string;
   room_id?: string | null;
+  room_code?: string | null;
   distributed_qty?: number | string | null;
   owner_id?: string | null;
   purchase_date?: string | null;
@@ -60,6 +61,13 @@ Deno.serve((req) =>
         }
 
         let roomId: string | null = row.room_id ?? null;
+        if (!roomId && row.room_code) {
+          const roomCode = String(row.room_code).trim();
+          const { data: roomByCode } = await db.from("rooms")
+            .select("id").eq("code", roomCode).is("deleted_at", null).maybeSingle();
+          if (!roomByCode) throw new HttpError(422, "BUSINESS_RULE", `房间编号 ${roomCode} 不存在或已停用`);
+          roomId = roomByCode.id;
+        }
         const distributed = row.distributed_qty === null || row.distributed_qty === undefined
           ? (roomId ? quantity : 0)
           : Number(row.distributed_qty);

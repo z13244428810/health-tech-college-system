@@ -383,7 +383,7 @@
   function assetRoomRows(A) {
     const st = A.store;
     if (Array.isArray(st.roomAssets) && st.roomAssets.length) {
-      return st.roomAssets.map((d) => {
+      const rows = st.roomAssets.map((d) => {
         const asset = (st.assets || []).find((x) => x.id === d.asset_id) || {};
         return {
           ...asset,
@@ -399,6 +399,25 @@
           room_name: d.room_name,
         };
       });
+      // 已导入但尚未分配房间的资产没有 room_assets 行，也必须出现在台账里，
+      // 否则一旦库中已有房间分布，未分配资产就会被整批“隐藏”。
+      const shown = new Set(rows.map((x) => x.asset_id));
+      for (const asset of st.assets || []) {
+        if (shown.has(asset.id)) continue;
+        rows.push({
+          ...asset,
+          asset_id: asset.id,
+          asset_name: asset.name,
+          asset_code: asset.code,
+          room_id: null,
+          room_code: "",
+          room_name: "",
+          qty: Number(asset.quantity || 0),
+          reserved_qty: 0,
+          subtotal: Number(asset.quantity || 0) * Number(asset.unit_price || 0),
+        });
+      }
+      return rows;
     }
     const rows = [];
     for (const asset of st.assets || []) {
@@ -422,6 +441,11 @@
     const st = A.store;
     A.ui.assets = A.ui.assets || { q: "", room: "", category: "" };
     const ui = A.ui.assets;
+    if (!(ui.selected instanceof Set)) ui.selected = new Set();
+    const selected = ui.selected;
+    for (const id of [...selected]) {
+      if (!(st.assets || []).some((a) => a.id === id)) selected.delete(id);
+    }
     const allRows = assetRoomRows(A);
     const categories = [...new Set(allRows.map((x) => x.category).filter(Boolean))];
     const rooms = [...new Set(allRows.map((x) => x.room_id).filter(Boolean))].map((id) => ({
@@ -444,14 +468,24 @@
       h("button", { class: "btn btn-ghost", onclick: () => downloadCsv("房间资产导入模板.csv", ["品名", "类型", "单价", "数量", "资产编号", "房间编号"], []) }, "下载模板"),
       h("button", { class: "btn btn-ghost", onclick: () => exportAssets(A, rows) }, "导出"),
       A.canOperate("assets") ? h("button", { class: "btn btn-ghost", onclick: () => importAssetsModal(A) }, "批量导入") : null,
+      A.canOperate("assets") ? h("button", { class: "btn btn-danger", disabled: selected.size === 0, onclick: () => batchDeleteAssets(A, [...selected]) }, selected.size ? `批量删除 (${selected.size})` : "批量删除") : null,
       A.canOperate("assets") ? h("button", { class: "btn btn-primary", onclick: () => assetForm(A) }, "新增资产") : null,
     ];
+    const roomOptions = (st.rooms || []).filter((r) => r.is_active !== false && !r.deleted_at).map((r) => ({ value: r.id, label: `${r.code || ""} ${r.name}`.trim() }));
+    const filteredIds = [...new Set(rows.map((x) => x.asset_id))];
+    const allSelected = filteredIds.length > 0 && filteredIds.every((id) => selected.has(id));
     const toolbar = filterBar(A, [
       h("input", { class: "input search", placeholder: "搜索设备 / 资产编号 / 房间", value: ui.q, onchange: (e) => { ui.q = e.target.value.trim(); A.render(); } }),
       h("select", { class: "select", onchange: (e) => { ui.room = e.target.value; A.render(); } },
         selectOptions(rooms.map((r) => ({ value: r.id, label: r.label })), ui.room, "全部房间")),
       h("select", { class: "select", onchange: (e) => { ui.category = e.target.value; A.render(); } },
         selectOptions(categories.map((c) => ({ value: c, label: c })), ui.category, "全部类型")),
+      h("label", { class: "small muted", style: "display:inline-flex;align-items:center;gap:6px" },
+        h("input", { type: "checkbox", checked: allSelected, onchange: (e) => {
+          if (e.target.checked) filteredIds.forEach((id) => selected.add(id));
+          else filteredIds.forEach((id) => selected.delete(id));
+          A.render();
+        } }), "全选本页"),
       h("span", { class: "spacer" }), h("span", { class: "small muted" }, `共 ${rows.length} 条`),
     ]);
     return h("div", {},
@@ -464,7 +498,17 @@
       ),
       h("div", { class: "card mt-16" }, toolbar,
         table([
-          { title: "房间", render: (x) => x.room_id ? h("div", {}, h("b", {}, x.room_name), h("div", { class: "small muted" }, x.room_code || "—")) : h("span", { class: "muted" }, "未分配") },
+          { title: "", render: (x) => h("input", { type: "checkbox", checked: selected.has(x.asset_id), onchange: (e) => {
+            if (e.target.checked) selected.add(x.asset_id); else selected.delete(x.asset_id);
+            A.render();
+          } }), width: "36px" },
+          { title: "房间", render: (x) => h("select", {
+            class: "select",
+            style: "min-width:150px",
+            value: x.room_id || "",
+            disabled: !A.canOperate("assets"),
+            onchange: (e) => assignAssetRoom(A, x, e.target.value || null),
+          }, selectOptions(roomOptions, x.room_id || "", "未分配")) },
           { title: "设备", render: (x) => h("div", {}, h("b", {}, x.asset_name), h("div", { class: "small muted" }, `${x.category || "未分类"} · ${x.spec || "—"}`)) },
           { title: "资产编号", render: (x) => h("span", { class: "mono small" }, x.asset_code || "—"), width: "120px" },
           { title: "数量", align: "right", render: (x) => h("span", { class: "mono strong" }, num(x.qty)), width: "80px" },
@@ -478,6 +522,76 @@
         ], rows, { empty: "该筛选条件下暂无房间设备" }),
         h("div", { class: "table-foot" }, h("span", {}, `显示 ${rows.length} 条 · 每行 = 一个房间的一种设备`), h("span", { class: "pager" }, h("button", { class: "on" }, "1")))));
   };
+
+  function assignAssetRoom(A, row, toRoomId) {
+    if (!A.canOperate("assets")) return toast("当前账号没有资产操作权限", "err");
+    const asset = (A.store.assets || []).find((a) => a.id === row.asset_id);
+    if (!asset) return toast("资产不存在或已删除", "err");
+    const fromRoomId = row.room_id || null;
+    const targetId = toRoomId || null;
+    if (String(fromRoomId || "") === String(targetId || "")) return;
+    const roomName = targetId ? (A.store.rooms.find((r) => r.id === targetId)?.name || "目标房间") : "未分配";
+    try {
+      if (A.demo) {
+        const ra = A.store.roomAssets = A.store.roomAssets || [];
+        if (fromRoomId) {
+          const idx = ra.findIndex((d) => d.asset_id === asset.id && d.room_id === fromRoomId);
+          if (idx < 0) return toast("该房间没有对应的资产分布，请刷新后重试", "err");
+          const dist = ra[idx];
+          if (Number(dist.reserved_qty || 0) > 0) return toast("该房间还有借出预占，请先处理借出再调整房间", "err");
+          if (targetId) {
+            const target = ra.find((d) => d.asset_id === asset.id && d.room_id === targetId);
+            if (target) target.qty = Number(target.qty || 0) + Number(dist.qty || 0);
+            else ra.push({ id: "ra-" + Date.now(), room_id: targetId, asset_id: asset.id, qty: Number(dist.qty || 0), reserved_qty: 0 });
+          }
+          ra.splice(idx, 1);
+          if (asset.room_id === fromRoomId) asset.room_id = targetId;
+        } else {
+          if (ra.some((d) => d.asset_id === asset.id)) return toast("该资产已有房间分布，请从对应房间行移动", "err");
+          if (targetId) ra.push({ id: "ra-" + Date.now(), room_id: targetId, asset_id: asset.id, qty: Number(asset.quantity || 0), reserved_qty: 0 });
+          asset.room_id = targetId;
+        }
+        asset.distributions = ra.filter((d) => d.asset_id === asset.id);
+        A.demoLog("分配房间", "资产", `${asset.name} → ${roomName}`);
+        A.render();
+        return toast(`已将「${asset.name}」分配到 ${roomName}`, "ok");
+      }
+      A.invoke("asset-admin", { action: "assign_room", asset_id: asset.id, from_room_id: fromRoomId, to_room_id: targetId })
+        .then(async () => {
+          await A.hydrate();
+          A.render();
+          toast(`已将「${asset.name}」分配到 ${roomName}`, "ok");
+        })
+        .catch((e) => toast(A.humanError(e), "err"));
+    } catch (e) {
+      toast(A.humanError(e), "err");
+    }
+  }
+
+  function batchDeleteAssets(A, ids) {
+    const unique = [...new Set(ids)].filter((id) => (A.store.assets || []).some((a) => a.id === id));
+    if (!unique.length) return toast("请先勾选要删除的资产", "err");
+    const names = unique.map((id) => A.store.assets.find((a) => a.id === id)?.name).filter(Boolean);
+    confirm(A, `批量删除 ${unique.length} 项资产？`, `将删除：${names.slice(0, 5).join("、")}${names.length > 5 ? ` 等 ${names.length} 项` : ""}。删除会同时移除这些资产在所有房间的库存分布；仍有未归还或审批中借出时不能删除。`, async () => {
+      try {
+        if (A.demo) {
+          A.store.assets = A.store.assets.filter((a) => !unique.includes(a.id));
+          A.store.roomAssets = (A.store.roomAssets || []).filter((d) => !unique.includes(d.asset_id));
+          A.ui.assets.selected = new Set();
+          A.demoLog("批量删除", "资产", `${unique.length} 项`);
+          A.render();
+          return toast(`已批量删除 ${unique.length} 项资产`, "ok");
+        }
+        await A.invoke("asset-admin", { action: "delete_batch", asset_ids: unique });
+        A.ui.assets.selected = new Set();
+        await A.hydrate();
+        A.render();
+        toast(`已批量删除 ${unique.length} 项资产`, "ok");
+      } catch (e) {
+        toast(A.humanError(e), "err");
+      }
+    }, "确认删除");
+  }
 
   function exportAssets(A, rows) {
     const header = ["房间编号", "房间", "设备名称", "资产编号", "类型", "规格", "数量", "单价", "金额", "责任人"];
@@ -653,7 +767,7 @@
       title: "导入资产台账",
       width: "760px",
       body: h("div", { class: "stack" },
-        A.alert("支持 CSV、Excel .xlsx 和 Excel .xls。建议先下载模板，字段映射后预览；错误行可下载修正。生产环境由 import-assets 写入并生成导入报告。", "info"),
+        A.alert("支持 CSV、Excel .xlsx 和 Excel .xls。房间编号可在文件里填写，也可以先留空，在下方预览表中直接选择；导入后还能在资产台账里改房间。", "info"),
         h("div", { class: "flex" },
           h("button", { class: "btn btn-ghost", onclick: () => downloadAssetTemplate(A) }, "下载 Excel 模板"),
           h("label", { class: "btn btn-ghost" }, "选择文件", h("input", { type: "file", accept: ".csv,.xlsx,.xls,text/csv", class: "hidden", onchange: async (e) => readAssetFile(A, e.target.files[0]) }))),
@@ -676,25 +790,43 @@
     const rows = parseCsv(text);
     if (rows.length < 2) return toast("文件至少需要表头 + 1 行数据", "err");
     const header = rows[0].map((s) => String(s).trim());
-    const idx = (names) => header.findIndex((x) => names.includes(x));
-    const map = {
-      name: idx(["品名", "名称", "name"]), category: idx(["类型", "category"]), price: idx(["单价", "unit_price"]),
-      qty: idx(["数量", "quantity"]), code: idx(["资产编号", "编号", "code"]), room: idx(["房间编号", "存放位置", "room_code"]),
-      owner: idx(["责任人", "owner"]), purchase: idx(["购置日期", "purchase_date"]), expiry: idx(["保质期", "expiry_date"]),
+    // 同一字段可能有多个别名，按优先级取第一个存在的列；不能简单 findIndex，
+    // 否则模板里靠前的“存放位置”空列会把后面的“房间编号”顶掉。
+    const col = (...names) => {
+      for (const name of names) {
+        const i = header.findIndex((x) => x.toLowerCase() === name.toLowerCase());
+        if (i >= 0) return i;
+      }
+      return -1;
     };
+    const map = {
+      name: col("品名", "名称", "name"), category: col("类型", "category"), price: col("单价", "unit_price"),
+      qty: col("数量", "quantity"), code: col("资产编号", "编号", "code"),
+      room: col("房间编号", "房间", "房间名称", "存放位置", "room_code"),
+      owner: col("责任人", "owner"), purchase: col("购置日期", "purchase_date"), expiry: col("保质期", "expiry_date"),
+      threshold: col("低库存预警", "低库存阈值", "low_stock_threshold"),
+    };
+    const rooms = A.store.rooms || [];
     const errors = [];
     const parsed = [];
     rows.slice(1).forEach((r, i) => {
       const name = r[map.name] || "";
       const qty = Number(r[map.qty]);
       const price = Number(r[map.price]);
+      const roomText = String(r[map.room] || "").trim();
+      const matchedRoom = roomText
+        ? rooms.find((x) => x.code === roomText || x.name === roomText || `${x.code || ""} ${x.name || ""}`.trim() === roomText)
+        : null;
       if (!name) errors.push([i + 2, "品名不能为空", r.join(",")]);
       else if (!Number.isFinite(qty) || qty <= 0) errors.push([i + 2, "数量必须为正数", r.join(",")]);
       else if (!Number.isFinite(price) || price < 0) errors.push([i + 2, "单价必须为非负数", r.join(",")]);
+      else if (roomText && !matchedRoom) errors.push([i + 2, `房间「${roomText}」不存在，请检查房间编号`, r.join(",")]);
       else parsed.push({
         name, category: r[map.category] || "未分类", unit_price: price, quantity: qty,
-        code: r[map.code] || "", room_code: r[map.room] || "", owner_name: r[map.owner] || "",
+        code: r[map.code] || "", room_code: matchedRoom?.code || "", room_id: matchedRoom?.id || null,
+        owner_name: r[map.owner] || "",
         purchase_date: r[map.purchase] || null, expiry_date: r[map.expiry] || null,
+        low_stock_threshold: Number(r[map.threshold] || 0) || 0,
       });
     });
     pendingAssetRows = parsed;
@@ -704,11 +836,15 @@
         h("div", { class: "card stat" }, h("div", { class: "st-ico" }, "✓"), h("div", {}, h("h4", {}, "可导入"), h("b", {}, parsed.length))),
         h("div", { class: "card stat" }, h("div", { class: "st-ico" }, "!"), h("div", {}, h("h4", {}, "错误行"), h("b", {}, errors.length))),
         h("div", { class: "card stat" }, h("div", { class: "st-ico" }, "Σ"), h("div", {}, h("h4", {}, "合计金额"), h("b", {}, money(parsed.reduce((s, x) => s + x.unit_price * x.quantity, 0)))))),
-      table([
-        { title: "行", render: (x) => x._line }, { title: "品名", key: "name" },
-        { title: "数量", align: "right", render: (x) => num(x.quantity) },
-        { title: "单价", align: "right", render: (x) => money(x.unit_price) },
-      ], parsed.slice(0, 5).map((x, i) => ({ ...x, _line: i + 2 })), { empty: "没有可导入行" }),
+      h("div", { style: "max-height:320px;overflow:auto" }, table([
+        { title: "行", render: (x, i) => i + 2, width: "48px" }, { title: "品名", key: "name" },
+        { title: "数量", align: "right", render: (x) => num(x.quantity), width: "72px" },
+        { title: "单价", align: "right", render: (x) => money(x.unit_price), width: "88px" },
+        { title: "房间", render: (x) => h("select", { class: "select", style: "min-width:150px", onchange: (e) => {
+          x.room_id = e.target.value || null;
+          x.room_code = (A.store.rooms || []).find((r) => r.id === x.room_id)?.code || "";
+        } }, selectOptions(rooms.filter((r) => r.is_active !== false && !r.deleted_at).map((r) => ({ value: r.id, label: `${r.code || ""} ${r.name}`.trim() })), x.room_id || "", "未分配")) },
+      ], parsed, { empty: "没有可导入行" })),
     ];
     if (errors.length) children.push(h("div", { class: "flex mt-8" },
       h("span", { class: "badge danger" }, `${errors.length} 行错误`),
@@ -719,15 +855,21 @@
     if (!pendingAssetRows.length) return toast("请先解析预览，确认无错误行", "err");
     if (A.demo) {
       pendingAssetRows.forEach((r, i) => {
-        const room = A.store.rooms.find((x) => x.code === r.room_code) || A.store.rooms[0];
+        const room = r.room_id
+          ? A.store.rooms.find((x) => x.id === r.room_id)
+          : (r.room_code ? A.store.rooms.find((x) => x.code === r.room_code) : null);
         A.store.assets.push({
           id: "imp-" + Date.now() + i, code: r.code || `IMP-${Date.now()}`, name: r.name, category: r.category,
           spec: "", unit_price: r.unit_price, quantity: r.quantity, total_price: r.unit_price * r.quantity,
-          distributed_qty: r.quantity, undistributed_qty: 0, room_id: room.id, room_name: room.name,
-          owner_name: r.owner_name, purchase_date: r.purchase_date, expiry_date: r.expiry_date, low_stock: false,
+          distributed_qty: room ? r.quantity : 0, undistributed_qty: room ? 0 : r.quantity,
+          room_id: room?.id || null, room_name: room?.name || null,
+          owner_name: r.owner_name, purchase_date: r.purchase_date, expiry_date: r.expiry_date,
+          low_stock_threshold: Number(r.low_stock_threshold || 0) || 0, low_stock: false,
         });
-        room.total_qty = (room.total_qty || 0) + r.quantity;
-        room.total_value = (room.total_value || 0) + r.unit_price * r.quantity;
+        if (room) {
+          room.total_qty = (room.total_qty || 0) + r.quantity;
+          room.total_value = (room.total_value || 0) + r.unit_price * r.quantity;
+        }
       });
       A.demoLog("导入", "资产", `${pendingAssetRows.length} 行`);
       A.closeModal();
@@ -742,8 +884,8 @@
   }
 
   function downloadAssetTemplate(A) {
-    const headers = ["品名", "类型", "单价", "数量", "资产编号", "存放位置", "责任人", "购置日期", "保质期", "低库存预警", "房间编号"];
-    const widths = [24, 16, 10, 10, 20, 16, 14, 14, 14, 14, 14].map((wch) => ({ wch }));
+    const headers = ["品名", "类型", "单价", "数量", "资产编号", "房间编号", "责任人", "购置日期", "保质期", "低库存阈值"];
+    const widths = [24, 16, 10, 10, 20, 16, 14, 14, 14, 14].map((wch) => ({ wch }));
     import("https://cdn.jsdelivr.net/npm/xlsx@0.18.5/+esm").then((mod) => {
       const XLSX = mod.default || mod;
       const wb = XLSX.utils.book_new();
@@ -2585,6 +2727,10 @@
     return `第${a}-${b}节`;
   }
 
+  function leaveTypeLabel(type) {
+    return { personal: "事假", sick: "病假", official: "公假", other: "其他" }[type] || "事假";
+  }
+
   A.views.leave = function (A) {
     const st = A.store;
     const allLeaves = st.leaves || [];
@@ -2619,6 +2765,7 @@
           { title: "学生", render: (x) => h("div", {}, h("b", {}, x.student_name), h("div", { class: "small muted" }, x.class_name)) },
           { title: "请假区间", render: (x) => `${x.start_date} 至 ${x.end_date}` },
           { title: "节次", render: (x) => leavePeriodLabel(x.start_period, x.end_period) },
+          { title: "类型", render: (x) => h("span", { class: "badge info" }, leaveTypeLabel(x.leave_type)) },
           { title: "事由", key: "reason" },
           { title: "状态", render: (x) => b(x.status) },
           { title: "", render: (x) => h("div", { class: "flex" },
@@ -2646,10 +2793,14 @@
       if (Number(endPeriod.value) < Number(startPeriod.value)) endPeriod.value = String(Number(startPeriod.value) + 1);
     });
     const reason = h("textarea", { class: "textarea", placeholder: "请假事由" });
+    const leaveType = h("select", { class: "select" }, selectOptions([
+      { value: "personal", label: "事假" }, { value: "sick", label: "病假" },
+    ], "personal"));
     A.modal({
       title: "提交请假", width: "620px",
       body: h("div", { class: "stack" }, field("开始日期", start), field("结束日期", end),
         h("div", { class: "grid grid-2" }, field("开始节次", startPeriod), field("结束节次", endPeriod)),
+        field("请假类型", leaveType),
         A.alert("节次按 1-10 节填写：1-2、3-4、5-6、7-8、9-10 各为一节大课；跨节可连续选择。", "info"),
         field("事由", reason)),
       footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "取消"),
@@ -2661,7 +2812,7 @@
           const sp = Number(startPeriod.value), ep = Number(endPeriod.value);
           if (!sp || !ep || sp % 2 === 0 || ep % 2 !== 0 || ep < sp) return toast("节次范围不正确", "err");
           if (A.demo) {
-            A.store.leaves.unshift({ id: "lv-" + Date.now(), student_id: A.profile.id, student_name: A.profile.full_name, class_name: A.store.classes.find((c) => c.id === A.profile.class_id)?.name, start_date: start.value, end_date: end.value, start_period: sp, end_period: ep, reason: text, status: "pending", created_at: new Date().toISOString() });
+            A.store.leaves.unshift({ id: "lv-" + Date.now(), student_id: A.profile.id, student_name: A.profile.full_name, class_name: A.store.classes.find((c) => c.id === A.profile.class_id)?.name, start_date: start.value, end_date: end.value, start_period: sp, end_period: ep, leave_type: leaveType.value, reason: text, status: "pending", created_at: new Date().toISOString() });
             A.demoLog("提交", "请假", `${start.value}-${end.value} ${leavePeriodLabel(sp, ep)}`);
             A.closeModal(); A.render(); return toast("请假已提交", "ok");
           }
@@ -2673,7 +2824,7 @@
             end_date: end.value,
             start_period: sp,
             end_period: ep,
-            leave_type: "personal",
+            leave_type: leaveType.value,
             reason: text,
             status: "pending",
           });
