@@ -771,6 +771,8 @@
         h("div", { class: "flex" },
           h("button", { class: "btn btn-ghost", onclick: () => downloadAssetTemplate(A) }, "下载 Excel 模板"),
           h("label", { class: "btn btn-ghost" }, "选择文件", h("input", { type: "file", accept: ".csv,.xlsx,.xls,text/csv", class: "hidden", onchange: async (e) => readAssetFile(A, e.target.files[0]) }))),
+        h("label", { class: "flex small", style: "gap:8px;align-items:center;cursor:pointer;padding:2px 0" },
+          h("input", { type: "checkbox", id: "asset-update-existing" }), h("span", {}, "更新导入：资产编号已存在时更新名称、类型、价格、数量、房间等信息，不重复新增")),
         h("textarea", { class: "textarea", id: "asset-import-text", placeholder: "也可直接粘贴 CSV 内容：\n品名,类型,单价,数量,资产编号,房间编号\n医用纱布,低值耗材,18,50,HC-2026-0010,C101" }),
         h("div", { id: "asset-import-preview" }, h("span", { class: "small muted" }, "选择文件或粘贴后，点击“解析预览”。")),
       ),
@@ -853,32 +855,59 @@
   }
   function commitAssetImport(A) {
     if (!pendingAssetRows.length) return toast("请先解析预览，确认无错误行", "err");
+    const updateExisting = !!document.getElementById("asset-update-existing")?.checked;
     if (A.demo) {
+      let added = 0, updated = 0;
       pendingAssetRows.forEach((r, i) => {
         const room = r.room_id
           ? A.store.rooms.find((x) => x.id === r.room_id)
           : (r.room_code ? A.store.rooms.find((x) => x.code === r.room_code) : null);
-        A.store.assets.push({
-          id: "imp-" + Date.now() + i, code: r.code || `IMP-${Date.now()}`, name: r.name, category: r.category,
-          spec: "", unit_price: r.unit_price, quantity: r.quantity, total_price: r.unit_price * r.quantity,
-          distributed_qty: room ? r.quantity : 0, undistributed_qty: room ? 0 : r.quantity,
-          room_id: room?.id || null, room_name: room?.name || null,
-          owner_name: r.owner_name, purchase_date: r.purchase_date, expiry_date: r.expiry_date,
-          low_stock_threshold: Number(r.low_stock_threshold || 0) || 0, low_stock: false,
-        });
-        if (room) {
-          room.total_qty = (room.total_qty || 0) + r.quantity;
-          room.total_value = (room.total_value || 0) + r.unit_price * r.quantity;
+        const existing = updateExisting && r.code ? A.store.assets.find((x) => x.code === r.code) : null;
+        if (existing) {
+          Object.assign(existing, {
+            name: r.name, category: r.category, spec: "", unit_price: r.unit_price,
+            quantity: r.quantity, total_price: r.unit_price * r.quantity,
+            owner_name: r.owner_name, purchase_date: r.purchase_date, expiry_date: r.expiry_date,
+            low_stock_threshold: Number(r.low_stock_threshold || 0) || 0,
+          });
+          if (room) {
+            existing.room_id = room.id; existing.room_name = room.name;
+            const ra = A.store.roomAssets = A.store.roomAssets || [];
+            const dist = ra.find((d) => d.asset_id === existing.id && d.room_id === room.id);
+            if (dist) dist.qty = r.quantity;
+            else ra.push({ id: "ra-" + Date.now() + i, room_id: room.id, asset_id: existing.id, qty: r.quantity, reserved_qty: 0 });
+            existing.distributed_qty = r.quantity; existing.undistributed_qty = 0;
+          }
+          updated++;
+        } else {
+          const asset = {
+            id: "imp-" + Date.now() + i, code: r.code || `IMP-${Date.now()}`, name: r.name, category: r.category,
+            spec: "", unit_price: r.unit_price, quantity: r.quantity, total_price: r.unit_price * r.quantity,
+            distributed_qty: room ? r.quantity : 0, undistributed_qty: room ? 0 : r.quantity,
+            room_id: room?.id || null, room_name: room?.name || null,
+            owner_name: r.owner_name, purchase_date: r.purchase_date, expiry_date: r.expiry_date,
+            low_stock_threshold: Number(r.low_stock_threshold || 0) || 0, low_stock: false,
+          };
+          A.store.assets.push(asset);
+          if (room) {
+            room.total_qty = (room.total_qty || 0) + r.quantity;
+            room.total_value = (room.total_value || 0) + r.unit_price * r.quantity;
+            (A.store.roomAssets = A.store.roomAssets || []).push({ id: "ra-" + Date.now() + i, room_id: room.id, asset_id: asset.id, qty: r.quantity, reserved_qty: 0 });
+          }
+          added++;
         }
       });
-      A.demoLog("导入", "资产", `${pendingAssetRows.length} 行`);
+      A.demoLog("导入", "资产", `新增 ${added}，更新 ${updated}`);
       A.closeModal();
-      toast(`已导入 ${pendingAssetRows.length} 行，生成导入报告`, "ok");
+      toast(updateExisting ? `导入完成：新增 ${added} 行，更新 ${updated} 行` : `已导入 ${added} 行，生成导入报告`, "ok");
       pendingAssetRows = [];
       A.render();
     } else {
-      A.invoke("import-assets", { rows: pendingAssetRows }).then(() => {
-        A.closeModal(); A.hydrate().then(() => A.render()); toast("导入完成", "ok");
+      A.invoke("import-assets", { rows: pendingAssetRows, update_existing: updateExisting }).then((res) => {
+        const d = res?.data || {};
+        const added = Number(d.success || 0), changed = Number(d.updated || 0);
+        A.closeModal(); A.hydrate().then(() => A.render());
+        toast(updateExisting ? `导入完成：新增 ${added} 行，更新 ${changed} 行${d.failed ? `，失败 ${d.failed} 行` : ""}` : `导入完成：新增 ${added} 行${d.failed ? `，失败 ${d.failed} 行` : ""}`, d.failed ? "warn" : "ok");
       }).catch((e) => toast(A.humanError(e), "err"));
     }
   }
@@ -2071,6 +2100,8 @@
     const defaultClass = h("select", { class: "select", id: "schedule-default-class" },
       selectOptions(A.store.classes.map((c) => ({ value: c.id, label: c.name })), "", "按表格标题识别班级"));
     const replaceClass = h("input", { type: "checkbox", id: "schedule-replace-class", checked: true });
+    const upsertExisting = h("input", { type: "checkbox", id: "schedule-upsert-existing", onchange: (e) => { if (e.target.checked) replaceClass.checked = false; } });
+    replaceClass.addEventListener("change", () => { if (replaceClass.checked) upsertExisting.checked = false; });
     const textarea = h("textarea", { class: "textarea", id: "schedule-import", placeholder: "学期,周次,星期,节次,开始时间,结束时间,班级,课程,教师工号,教室\n2026-2027-1,1-18,1,1-2,08:00,09:40,2025级护理1班,基础护理学,T2026001,A101" });
     const file = h("input", { type: "file", accept: ".csv,.xlsx,.xls,text/csv", class: "hidden", onchange: async (e) => {
       const f = e.target.files && e.target.files[0]; if (!f) return;
@@ -2107,6 +2138,8 @@
         field("表格未写教师时，统一指定（可留空，之后补）", defaultTeacher),
         A.isAdmin() ? h("label", { class: "flex small", style: "gap:8px;align-items:center;cursor:pointer;padding:2px 0" },
           replaceClass, h("span", {}, "按班级整表覆盖：导入前先清空该班原有课表，避免重复叠加")) : null,
+        h("label", { class: "flex small", style: "gap:8px;align-items:center;cursor:pointer;padding:2px 0" },
+          upsertExisting, h("span", {}, "更新导入：同一班级、星期、开始/结束时间已有课，则更新课程、教师、教室和周次，不重复新增；新时间段的课照常新增")),
         textarea),
       footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "取消"),
         h("button", { class: "btn btn-primary", onclick: async () => {
@@ -2124,6 +2157,8 @@
                     || (target.class_name && (x.class_name === target.class_name || A.store.classes.find((c) => c.id === x.class_id)?.name === target.class_name))
                 )));
               }
+              const upsertOn = !!document.getElementById("schedule-upsert-existing")?.checked;
+              let added = 0, updated = 0;
               parsed.rows.forEach((r, i) => {
                 let cls = A.store.classes.find((c) => c.id === r.class_id)
                   || A.store.classes.find((c) => c.name === r.class_name);
@@ -2132,23 +2167,32 @@
                   A.store.classes.push(cls);
                 }
                 const teacher = A.store.users.find((u) => u.id === r.teacher_id);
-                A.store.schedules.push({ id: "sch-" + Date.now() + i, ...r, class_id: cls?.id || null, class_name: cls?.name || r.class_name, teacher_name: teacher?.full_name || r.teacher_text || "未指定教师", semester_id: A.currentSemesterId });
+                const classId = cls?.id || null;
+                const existing = (upsertOn && !replaceOn) ? A.store.schedules.find((x) => x.semester_id === A.currentSemesterId && (x.class_id === classId || x.class_name === (cls?.name || r.class_name)) && Number(x.weekday) === Number(r.weekday) && String(x.start_time).slice(0, 5) === String(r.start_time).slice(0, 5) && String(x.end_time).slice(0, 5) === String(r.end_time).slice(0, 5)) : null;
+                if (existing) {
+                  Object.assign(existing, { ...r, class_id: classId, class_name: cls?.name || r.class_name, teacher_name: teacher?.full_name || r.teacher_text || "未指定教师", semester_id: A.currentSemesterId });
+                  updated++;
+                } else {
+                  A.store.schedules.push({ id: "sch-" + Date.now() + i, ...r, class_id: classId, class_name: cls?.name || r.class_name, teacher_name: teacher?.full_name || r.teacher_text || "未指定教师", semester_id: A.currentSemesterId });
+                  added++;
+                }
               });
               A.closeModal(); A.render();
               if (parsed.errors.length) {
                 A.modal({ title: "课表导入完成", width: "640px",
-                  body: h("div", { class: "stack" }, A.alert(`成功 ${parsed.rows.length} 条，失败 ${parsed.errors.length} 条。`, "warn"),
+                  body: h("div", { class: "stack" }, A.alert(`新增 ${added} 条，更新 ${updated} 条，失败 ${parsed.errors.length} 条。`, "warn"),
                     table([{ title: "行号", key: "row_no" }, { title: "原因", key: "error" }], parsed.errors)),
                   footer: [h("button", { class: "btn btn-primary", onclick: () => A.closeModal() }, "知道了")] });
-              } else toast(`已导入 ${parsed.rows.length} 条课表`, "ok");
+              } else toast(`导入完成：新增 ${added} 条，更新 ${updated} 条课表`, "ok");
               return;
             }
             const replaceOn = A.isAdmin() && !!document.getElementById("schedule-replace-class")?.checked;
-            const res = await A.invoke("schedule-import", { semester_id: A.currentSemesterId, file_name: file.files?.[0]?.name || "课表导入", rows: parsed.rows, replace_class: replaceOn });
+            const upsertOn = !!document.getElementById("schedule-upsert-existing")?.checked;
+            const res = await A.invoke("schedule-import", { semester_id: A.currentSemesterId, file_name: file.files?.[0]?.name || "课表导入", rows: parsed.rows, replace_class: replaceOn, upsert_existing: upsertOn });
             await A.hydrate(); A.closeModal(); A.render();
             const d = res.data;
             A.modal({ title: "课表导入完成", width: "640px",
-              body: h("div", { class: "stack" }, A.alert(`成功 ${d.imported || 0} 条，冲突 ${d.conflict || 0} 条，失败 ${(d.errors || []).length} 条。`, d.conflict ? "warn" : "ok"),
+              body: h("div", { class: "stack" }, A.alert(`新增/更新成功 ${d.imported || 0} 条（其中更新 ${d.updated || 0} 条），冲突 ${d.conflict || 0} 条，失败 ${(d.errors || []).length} 条。`, d.conflict ? "warn" : "ok"),
                 (d.errors || []).length ? table([{ title: "行号", key: "row_no" }, { title: "原因", key: "error" }], d.errors) : null),
               footer: [h("button", { class: "btn btn-primary", onclick: () => A.closeModal() }, "知道了")] });
           } catch (e) { toast(A.humanError(e), "err"); }
@@ -3255,9 +3299,11 @@
     A.modal({
       title: `批量导入 · ${typeName}`, width: "860px",
       body: h("div", { class: "stack" },
-        A.alert(`本次只导入「${typeName}」：${type === "training_hours" ? "需填写姓名、身份证号、证明名称、培训学时；学习时段、学习内容和考勤情况写在“学习情况”列。参训学习证明不写技能等级、职业资格或能力结论。" : "需填写姓名、身份证号、证明名称、完成情况；完成情况可填合格、良好、优秀、完成，也可自定义（最多 20 字）。只有实际完成课程要求才导入本模块，课程完成证明不构成职业技能等级认定。"} 同一身份证号已有同类证明的行会跳过，不覆盖原记录。`, "info"),
+        A.alert(`本次只导入「${typeName}」：${type === "training_hours" ? "需填写姓名、身份证号、证明名称、培训学时；学习时段、学习内容和考勤情况写在“学习情况”列。参训学习证明不写技能等级、职业资格或能力结论。" : "需填写姓名、身份证号、证明名称、完成情况；完成情况可填合格、良好、优秀、完成，也可自定义（最多 20 字）。只有实际完成课程要求才导入本模块，课程完成证明不构成职业技能等级认定。"} 默认同一身份证号已有同类证明会跳过；勾选“更新导入”则更新已有证明信息。`, "info"),
         h("div", { class: "flex" }, h("button", { class: "btn btn-ghost", onclick: () => downloadCertificateTemplate(A, type) }, "下载本模块模板"),
           h("label", { class: "btn btn-ghost" }, "选择 Excel / CSV", file)),
+        h("label", { class: "flex small", style: "gap:8px;align-items:center;cursor:pointer;padding:2px 0" },
+          h("input", { type: "checkbox", id: "cert-update-existing" }), h("span", {}, "更新导入：姓名 + 身份证号已存在时更新证明名称、学时/完成情况、日期和说明，不重复新增")),
         textarea, status),
       footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "取消"),
         h("button", { class: "btn btn-primary", onclick: async (e) => {
@@ -3265,12 +3311,17 @@
           if (!parsed.rows.length && !parsed.errors.length) return toast("没有可导入的数据", "err");
           btn.disabled = true; btn.textContent = "导入中…";
           try {
-            let imported = 0, skipped = 0;
+            const updateExisting = !!document.getElementById("cert-update-existing")?.checked;
+            let imported = 0, updated = 0, skipped = 0;
             if (A.demo) {
               A.store.certificates = A.store.certificates || [];
               for (const row of parsed.rows) {
                 const exist = A.store.certificates.find((x) => x.cert_type === row.cert_type && x.id_no === row.id_no);
-                if (exist) { skipped++; continue; }
+                if (exist) {
+                  if (updateExisting) { Object.assign(exist, row, { updated_at: new Date().toISOString() }); updated++; }
+                  else skipped++;
+                  continue;
+                }
                 const used = new Set(A.store.certificates.map((x) => `${x.cert_type}|${x.cert_no}`));
                 const cert_no = makeCertNo(row.cert_type, used);
                 A.store.certificates.unshift({ ...row, cert_no, id: "cert-" + Date.now() + imported, created_at: new Date().toISOString() });
@@ -3278,13 +3329,23 @@
               }
             } else {
               const ids = [...new Set(parsed.rows.map((r) => r.id_no))];
-              const { data: existing, error: qErr } = await A.client.from("certificates").select("cert_type,id_no,cert_no").eq("cert_type", type).in("id_no", ids);
+              const { data: existing, error: qErr } = await A.client.from("certificates").select("id,cert_type,id_no,cert_no").eq("cert_type", type).in("id_no", ids);
               if (qErr) throw qErr;
-              const existIds = new Set((existing || []).map((x) => x.id_no));
+              const existingMap = new Map((existing || []).map((x) => [x.id_no, x]));
               const used = new Set((A.store.certificates || []).map((x) => `${x.cert_type}|${x.cert_no}`));
               const newRows = [];
               for (const row of parsed.rows) {
-                if (existIds.has(row.id_no)) { skipped++; continue; }
+                const exist = existingMap.get(row.id_no);
+                if (exist) {
+                  if (updateExisting) {
+                    const { error } = await A.client.from("certificates").update({
+                      ...row, updated_at: new Date().toISOString(),
+                    }).eq("id", exist.id);
+                    if (error) throw error;
+                    updated++;
+                  } else skipped++;
+                  continue;
+                }
                 const cert_no = makeCertNo(row.cert_type, used);
                 used.add(`${row.cert_type}|${cert_no}`);
                 newRows.push({ ...row, cert_no, created_by: A.profile.id, created_at: new Date().toISOString(), updated_at: new Date().toISOString() });
@@ -3299,11 +3360,11 @@
             A.ui.certs.type = type;
             A.closeModal();
             A.render();
-            A.toast(`导入完成：新增 ${imported} 条${skipped ? `，跳过已存在 ${skipped} 条` : ""}${parsed.errors.length ? `，失败 ${parsed.errors.length} 行` : ""}`, imported ? "ok" : "warn");
+            A.toast(`导入完成：新增 ${imported} 条，更新 ${updated} 条${skipped ? `，跳过 ${skipped} 条` : ""}${parsed.errors.length ? `，失败 ${parsed.errors.length} 行` : ""}`, imported || updated ? "ok" : "warn");
             if (parsed.errors.length) {
               A.modal({ title: "证明导入结果", width: "720px",
                 body: h("div", { class: "stack" },
-                  A.alert(`新增 ${imported} 条，跳过已存在 ${skipped} 条，失败 ${parsed.errors.length} 行。`, imported ? "ok" : "warn"),
+                  A.alert(`新增 ${imported} 条，更新 ${updated} 条，跳过 ${skipped} 条，失败 ${parsed.errors.length} 行。`, imported || updated ? "ok" : "warn"),
                   table([{ title: "行号", key: "row_no" }, { title: "原因", key: "error" }], parsed.errors)),
                 footer: [h("button", { class: "btn btn-primary", onclick: () => A.closeModal() }, "知道了")] });
             }
@@ -3983,6 +4044,8 @@
         h("div", { class: "flex" },
           h("button", { class: "btn btn-ghost", onclick: () => downloadUserTemplate(A) }, "下载 Excel 模板"),
           h("label", { class: "btn btn-primary" }, "选择 Excel / CSV", fileInput)),
+        h("label", { class: "flex small", style: "gap:8px;align-items:center;cursor:pointer;padding:2px 0" },
+          h("input", { type: "checkbox", id: "user-update-existing" }), h("span", {}, "更新导入：工号/学号已存在时更新姓名、角色、班级，不重复建账号，也不重置密码")),
         status,
         textarea),
       footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "取消"),
@@ -3993,17 +4056,24 @@
           if (!parsed.rows.length) return toast(parsed.errors[0]?.error || "没有可导入的有效行", "err");
           const clientErrors = parsed.errors;
           try {
+            const updateExisting = !!document.getElementById("user-update-existing")?.checked;
             if (A.demo) {
-              const added = [];
+              let added = 0, updated = 0;
               parsed.rows.forEach((r, i) => {
-                added.push({ id: "imp-user-" + Date.now() + i, ...r, password: undefined, email: `${r.login_no.toLowerCase()}@health.local`, is_active: true, must_change_password: true });
+                const existing = updateExisting ? A.store.users.find((u) => String(u.login_no || "").toLowerCase() === String(r.login_no).toLowerCase()) : null;
+                if (existing) {
+                  Object.assign(existing, { full_name: r.full_name, role: r.role, class_id: r.class_id });
+                  updated++;
+                } else {
+                  A.store.users.push({ id: "imp-user-" + Date.now() + i, ...r, password: undefined, email: `${r.login_no.toLowerCase()}@health.local`, is_active: true, must_change_password: true });
+                  added++;
+                }
               });
-              A.store.users.push(...added);
-              A.demoLog("导入", "用户", `${added.length} 人`);
+              A.demoLog("导入", "用户", `新增 ${added}，更新 ${updated}`);
               A.closeModal(); A.render();
-              return toast(clientErrors.length ? `已导入 ${added.length} 人，${clientErrors.length} 行因格式问题跳过` : `已导入 ${added.length} 人，首次登录需改密`, clientErrors.length ? "warn" : "ok");
+              return toast(`导入完成：新增 ${added} 人，更新 ${updated} 人${clientErrors.length ? `，${clientErrors.length} 行因格式问题跳过` : ""}`, clientErrors.length ? "warn" : "ok");
             }
-            const res = await A.invoke("admin-users", { action: "batch", rows: parsed.rows });
+            const res = await A.invoke("admin-users", { action: "batch", rows: parsed.rows, update_existing: updateExisting });
             await A.hydrate();
             A.closeModal(); A.render();
             const d = res.data;
@@ -4011,9 +4081,9 @@
             const allErrors = [...clientErrors, ...(d.errors || [])];
             const failed = Number(d.failed || 0) + clientErrors.length;
             A.modal({
-              title: `导入完成：成功 ${d.success} / 失败 ${failed}`, width: "720px",
+              title: `导入完成：新增 ${d.success || 0} / 更新 ${d.updated || 0} / 失败 ${failed}`, width: "720px",
               body: h("div", { class: "stack" },
-                failed ? A.alert(`有 ${failed} 行未导入，请按报告修正后重试。`, "warn") : A.alert("全部导入成功。临时密码只显示这一次。", "ok"),
+                failed ? A.alert(`有 ${failed} 行未导入，请按报告修正后重试。新增 ${d.success || 0} 人，更新 ${d.updated || 0} 人。`, "warn") : A.alert(`导入成功：新增 ${d.success || 0} 人，更新 ${d.updated || 0} 人。临时密码只显示这一次。`, "ok"),
                 createdRows.length ? table([
                   { title: "工号/学号", key: "0" },
                   { title: "临时密码", key: "1" },

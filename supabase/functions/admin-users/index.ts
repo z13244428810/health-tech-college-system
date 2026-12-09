@@ -102,6 +102,34 @@ async function createOne(
   return { login_no: loginNo, user_id: data.user.id, temp_password: password };
 }
 
+async function updateExistingOne(
+  db: ReturnType<typeof serviceClient>,
+  existing: { id: string; login_no: string; role: AppRole; full_name: string },
+  input: UserInput,
+): Promise<{ login_no: string; user_id: string }> {
+  const fullName = typeof input.full_name === "string" ? input.full_name.trim() : "";
+  assert(fullName.length >= 2 && fullName.length <= 40, "姓名需为 2-40 字");
+  const role = normalizeRole(input.role ?? "student");
+  if (role === "student") assert(input.class_id, "学生账号必须指定班级");
+  if (existing.role === "admin" && role !== "admin") {
+    throw new HttpError(422, "BUSINESS_RULE", "管理员账号不能通过更新导入改成其他角色");
+  }
+
+  const { error: authError } = await db.auth.admin.updateUserById(existing.id, {
+    user_metadata: { login_no: existing.login_no, full_name: fullName, role },
+  });
+  if (authError) throw new HttpError(400, "VALIDATION_FAILED", authError.message);
+
+  const { error } = await db.from("profiles").update({
+    full_name: fullName,
+    role,
+    class_id: role === "student" ? input.class_id : null,
+    updated_at: new Date().toISOString(),
+  }).eq("id", existing.id);
+  if (error) throw new HttpError(400, "VALIDATION_FAILED", `资料更新失败：${error.message}`);
+  return { login_no: existing.login_no, user_id: existing.id };
+}
+
 async function updateOne(
   db: ReturnType<typeof serviceClient>,
   userId: string,
@@ -220,17 +248,30 @@ Deno.serve((req) =>
 
       case "batch": {
         const rows = Array.isArray(body.rows) ? body.rows as UserInput[] : [];
+        const updateExisting = body.update_existing === true;
         assert(rows.length > 0 && rows.length <= MAX_BATCH, `单批需为 1-${MAX_BATCH} 行`);
         const errors: Array<{ row_no: number; login_no?: string; error: string }> = [];
         const created: Array<{ login_no: string; user_id: string; temp_password: string }> = [];
+        const updated: Array<{ login_no: string; user_id: string }> = [];
 
         for (let i = 0; i < rows.length; i++) {
+          const row = rows[i];
           try {
-            created.push(await createOne(db, rows[i]));
+            if (updateExisting && row?.login_no) {
+              const { data: existing } = await db.from("profiles")
+                .select("id, login_no, role, full_name")
+                .ilike("login_no", String(row.login_no).trim())
+                .maybeSingle();
+              if (existing) {
+                updated.push(await updateExistingOne(db, existing as { id: string; login_no: string; role: AppRole; full_name: string }, row));
+                continue;
+              }
+            }
+            created.push(await createOne(db, row));
           } catch (err) {
             errors.push({
               row_no: i + 1,
-              login_no: rows[i]?.login_no,
+              login_no: row?.login_no,
               error: err instanceof Error ? err.message : "未知错误",
             });
           }
@@ -238,10 +279,10 @@ Deno.serve((req) =>
 
         await writeLog(db, {
           actor: profile, action: "import", module: "user", entity: "profile",
-          detail: { total: rows.length, success: created.length, failed: errors.length },
+          detail: { total: rows.length, added: created.length, updated: updated.length, failed: errors.length, update_existing: updateExisting },
           ip: clientIp(req),
         });
-        return ok({ total: rows.length, success: created.length, failed: errors.length, created, errors }, requestId);
+        return ok({ total: rows.length, success: created.length, updated: updated.length, failed: errors.length, created, updated, errors }, requestId);
       }
 
       case "update_role": {

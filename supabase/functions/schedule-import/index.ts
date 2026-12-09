@@ -16,6 +16,7 @@ Deno.serve((req) =>
       file_name?: string;
       rows?: Record<string, unknown>[];
       replace_class?: boolean;
+      upsert_existing?: boolean;
     }>(req);
     assertActor(body.actor_uid, profile);
 
@@ -34,6 +35,7 @@ Deno.serve((req) =>
       p_file_name: body.file_name ?? "课表导入",
       p_rows: rows,
       p_replace_class: body.replace_class === true,
+      p_upsert: body.upsert_existing === true,
     });
 
     if (error) {
