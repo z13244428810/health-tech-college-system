@@ -2628,7 +2628,7 @@
   };
 
   function reviewLeave(A, x, status) {
-    A.action({ fn: "leave-review", body: { leave_id: x.id, decision: status }, demo: () => { x.status = status; }, action: status === "approved" ? "通过" : "驳回", module: "请假", detail: `${x.student_name} ${x.start_date}`, success: status === "approved" ? "已通过并联动准假" : "已驳回" });
+    A.action({ fn: "leave-review", body: { leave_id: x.id, decision: status === "approved" ? "approve" : "reject" }, demo: () => { x.status = status; }, action: status === "approved" ? "通过" : "驳回", module: "请假", detail: `${x.student_name} ${x.start_date}`, success: status === "approved" ? "已通过并联动准假" : "已驳回" });
   }
 
   function leaveForm(A) {
