@@ -653,10 +653,10 @@
       title: "导入资产台账",
       width: "760px",
       body: h("div", { class: "stack" },
-        A.alert("仅支持 csv/xlsx。建议先下载模板，字段映射后预览；错误行可下载修正。生产环境由 import-assets 写入并生成导入报告。", "info"),
+        A.alert("支持 CSV、Excel .xlsx 和 Excel .xls。建议先下载模板，字段映射后预览；错误行可下载修正。生产环境由 import-assets 写入并生成导入报告。", "info"),
         h("div", { class: "flex" },
-          h("button", { class: "btn btn-ghost", onclick: () => downloadCsv("资产台账模板.csv", ["品名", "类型", "单价", "数量", "资产编号", "存放位置", "责任人", "购置日期", "保质期", "低库存预警", "房间编号"], []) }, "下载 CSV 模板"),
-          h("label", { class: "btn btn-ghost" }, "选择文件", h("input", { type: "file", accept: ".csv,text/csv", class: "hidden", onchange: (e) => readAssetFile(A, e.target.files[0]) }))),
+          h("button", { class: "btn btn-ghost", onclick: () => downloadAssetTemplate(A) }, "下载 Excel 模板"),
+          h("label", { class: "btn btn-ghost" }, "选择文件", h("input", { type: "file", accept: ".csv,.xlsx,.xls,text/csv", class: "hidden", onchange: async (e) => readAssetFile(A, e.target.files[0]) }))),
         h("textarea", { class: "textarea", id: "asset-import-text", placeholder: "也可直接粘贴 CSV 内容：\n品名,类型,单价,数量,资产编号,房间编号\n医用纱布,低值耗材,18,50,HC-2026-0010,C101" }),
         h("div", { id: "asset-import-preview" }, h("span", { class: "small muted" }, "选择文件或粘贴后，点击“解析预览”。")),
       ),
@@ -699,7 +699,7 @@
     });
     pendingAssetRows = parsed;
     const box = document.getElementById("asset-import-preview");
-    box.replaceChildren(
+    const children = [
       h("div", { class: "grid grid-3" },
         h("div", { class: "card stat" }, h("div", { class: "st-ico" }, "✓"), h("div", {}, h("h4", {}, "可导入"), h("b", {}, parsed.length))),
         h("div", { class: "card stat" }, h("div", { class: "st-ico" }, "!"), h("div", {}, h("h4", {}, "错误行"), h("b", {}, errors.length))),
@@ -709,10 +709,11 @@
         { title: "数量", align: "right", render: (x) => num(x.quantity) },
         { title: "单价", align: "right", render: (x) => money(x.unit_price) },
       ], parsed.slice(0, 5).map((x, i) => ({ ...x, _line: i + 2 })), { empty: "没有可导入行" }),
-      errors.length ? h("div", { class: "flex mt-8" },
-        h("span", { class: "badge danger" }, `${errors.length} 行错误`),
-        h("button", { class: "btn btn-sm btn-ghost", onclick: () => downloadCsv("资产导入错误行.csv", ["行号", "错误原因", "原始内容"], errors) }, "下载错误行")) : null,
-    );
+    ];
+    if (errors.length) children.push(h("div", { class: "flex mt-8" },
+      h("span", { class: "badge danger" }, `${errors.length} 行错误`),
+      h("button", { class: "btn btn-sm btn-ghost", onclick: () => downloadCsv("资产导入错误行.csv", ["行号", "错误原因", "原始内容"], errors) }, "下载错误行")));
+    box.replaceChildren(...children);
   }
   function commitAssetImport(A) {
     if (!pendingAssetRows.length) return toast("请先解析预览，确认无错误行", "err");
@@ -740,16 +741,49 @@
     }
   }
 
-  function readAssetFile(A, file) {
+  function downloadAssetTemplate(A) {
+    const headers = ["品名", "类型", "单价", "数量", "资产编号", "存放位置", "责任人", "购置日期", "保质期", "低库存预警", "房间编号"];
+    const widths = [24, 16, 10, 10, 20, 16, 14, 14, 14, 14, 14].map((wch) => ({ wch }));
+    import("https://cdn.jsdelivr.net/npm/xlsx@0.18.5/+esm").then((mod) => {
+      const XLSX = mod.default || mod;
+      const wb = XLSX.utils.book_new();
+      const ws = XLSX.utils.aoa_to_sheet([headers]);
+      ws["!cols"] = widths;
+      XLSX.utils.book_append_sheet(wb, ws, "资产台账");
+      XLSX.writeFile(wb, "资产台账导入模板.xlsx", { compression: true });
+      toast("已下载资产台账 Excel 模板", "ok");
+    }).catch(() => {
+      downloadCsv("资产台账模板.csv", headers, []);
+      toast("Excel 组件加载失败，已下载 CSV 模板", "warn");
+    });
+  }
+
+  async function readAssetFile(A, file) {
     if (!file) return;
-    if (!/\.csv$/i.test(file.name)) return toast("演示模式仅解析 CSV，xlsx 请在生产环境由 import-assets 处理", "err");
-    const reader = new FileReader();
-    reader.onload = () => {
-      const ta = document.getElementById("asset-import-text");
-      if (ta) ta.value = String(reader.result || "");
-      previewAssetCsv(A);
-    };
-    reader.readAsText(file, "utf-8");
+    const ta = document.getElementById("asset-import-text");
+    try {
+      if (/\.(xlsx|xls)$/i.test(file.name)) {
+        const mod = await import("https://cdn.jsdelivr.net/npm/xlsx@0.18.5/+esm");
+        const XLSX = mod.default || mod;
+        const wb = XLSX.read(await file.arrayBuffer(), { type: "array" });
+        const sheet = wb.Sheets[wb.SheetNames[0]];
+        const csv = XLSX.utils.sheet_to_csv(sheet);
+        if (ta) ta.value = csv;
+        previewAssetCsv(A);
+        toast(`已读取 ${file.name}`, "ok");
+      } else if (/\.csv$/i.test(file.name)) {
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (ta) ta.value = String(reader.result || "");
+          previewAssetCsv(A);
+        };
+        reader.readAsText(file, "utf-8");
+      } else {
+        toast("请选择 CSV、.xlsx 或 .xls 文件", "err");
+      }
+    } catch (e) {
+      toast("文件解析失败，请确认是 Excel 或 CSV 表格", "err");
+    }
   }
 
   /* ---------------- 房间 ---------------- */
