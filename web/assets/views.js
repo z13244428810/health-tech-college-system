@@ -1119,9 +1119,9 @@
     const actions = [A.canOperate("loans") ? h("button", { class: "btn btn-ghost", onclick: () => loanForm(A) }, "发起借出") : null,
       h("button", { class: "btn btn-ghost", onclick: () => exportLoans(A, rows) }, "导出")];
     return h("div", {},
-      page("借出与归还", "提交预占 → 审批扣减 → 整借整还；管理员可指定每一步审批人", actions),
+      page("借出与归还", "提交预占 → 房间责任人审批 → 整借整还；管理员可直接操作全部借出单", actions),
       h("div", { class: "grid grid-4" },
-        stat("待审批", st.loans.filter((x) => x.status === "pending").length, "✓", "管理员可审批或指定他人", "warn"),
+        stat("待审批", st.loans.filter((x) => x.status === "pending").length, "✓", "房间责任人审批，管理员可直接处理", "warn"),
         stat("借用中", st.loans.filter((x) => x.status === "approved").length, "⇄", "已扣减房间分布"),
         stat("归还审批中", st.loans.filter((x) => x.status === "return_pending").length, "↩", "等待指定审批人处理", "warn"),
         stat("已逾期", st.loans.filter((x) => x.status === "overdue").length, "!", "提醒归还，不设罚则", "danger")),
@@ -1187,7 +1187,7 @@
             h("button", { class: "btn btn-sm btn-ghost", onclick: () => loanStepForm(A, x, "assign", s) }, "改派"),
             h("button", { class: "btn btn-sm btn-ghost", onclick: () => removeLoanStep(A, x, s) }, "删除")) : null },
         ], steps)
-      : h("p", { class: "small muted" }, "尚未指定审批人；管理员可直接通过，也可先指定借出审批步骤。");
+      : h("p", { class: "small muted" }, "该房间未设置责任人，或管理员清空了审批步骤；管理员可直接通过，也可指定借出审批人。");
 
     const returnSteps = x.return_steps || [];
     const returnStepTable = returnSteps.length
@@ -1445,7 +1445,7 @@
     const purpose = h("textarea", { class: "textarea", placeholder: "用途说明" });
     A.modal({
       title: "发起借出申请", width: "620px",
-      body: h("div", { class: "stack" }, A.alert("提交即预占；借出记录必须包含姓名和学号。管理员可随时指定每一步审批人，也可直接审批。", "info"),
+      body: h("div", { class: "stack" }, A.alert("提交即预占。房间已设置责任人时，系统自动把该房间责任人作为第 1 步审批人；管理员可随时改派或直接审批。", "info"),
         field("借出人姓名", borrowerName), field("学号 / 工号", borrowerNo), field("借出房间", room), field("借出设备", asset), field("数量", qty), field("预计归还日期", due), field("用途", purpose)),
       footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "取消"),
         h("button", { class: "btn btn-primary", onclick: async () => {
@@ -1474,8 +1474,18 @@
                 room_id: r.id, room_name: `${r.code} ${r.name}`, borrow_at: new Date().toISOString(),
                 due_at: dueAt, purpose: purpose.value.trim(), status: "pending", total_qty: Number(qty.value),
                 items: [{ name: a.name, qty: Number(qty.value), available: a.undistributed_qty ?? a.quantity }],
-                steps: [], current_step_id: null, current_approver_id: null,
+                steps: [], current_step_id: null, current_step_no: null, current_approver_id: null, current_approver_name: null,
               };
+              const ownerId = r?.owner_id;
+              const ownerName = ownerId ? (A.store.users || []).find((u) => u.id === ownerId)?.full_name : null;
+              if (ownerId && ownerName) {
+                const step = { id: "step-" + Date.now(), step_no: 1, approver_id: ownerId, approver_name: ownerName, status: "pending", note: "房间责任人自动审批" };
+                loan.steps = [step];
+                loan.current_step_id = step.id;
+                loan.current_step_no = 1;
+                loan.current_approver_id = ownerId;
+                loan.current_approver_name = ownerName;
+              }
               A.store.loans.unshift(loan);
             },
             action: "提交", module: "借出", detail: `${a.name} × ${qty.value}`,

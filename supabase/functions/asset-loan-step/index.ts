@@ -6,7 +6,6 @@ import { requireUser, assertActor, assertModulePermission } from "../_shared/aut
 Deno.serve((req) =>
   handle(req, async (req, requestId) => {
     const { profile, db } = await requireUser(req);
-    await assertModulePermission(db, profile, "loans", "operate");
     const body = await readJson<{
       actor_uid?: string;
       action?: "add" | "assign" | "remove" | "decide";
@@ -18,6 +17,18 @@ Deno.serve((req) =>
     }>(req);
     assertActor(body.actor_uid, profile);
     assert(["add", "assign", "remove", "decide"].includes(body.action ?? ""), "action 不合法");
+
+    // 被房间责任人指派的审批步骤，即使该角色默认没有借出操作权限，也允许本人审批；
+    // 其他操作仍按模块权限校验，管理员不受限制。
+    if (profile.role !== "admin") {
+      let assignedApprover = false;
+      if (body.action === "decide" && body.step_id) {
+        const { data: step } = await db.from("asset_loan_steps")
+          .select("approver_id").eq("id", body.step_id).maybeSingle();
+        assignedApprover = step?.approver_id === profile.id;
+      }
+      if (!assignedApprover) await assertModulePermission(db, profile, "loans", "operate");
+    }
 
     if (body.action === "add") {
       if (profile.role !== "admin") throw new HttpError(403, "FORBIDDEN", "仅管理员可指定审批人");
