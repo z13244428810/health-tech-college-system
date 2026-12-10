@@ -52,7 +52,7 @@
         { id: "schedule", label: "课表", icon: "▤" },
         { id: "changes", label: "调窜课", icon: "⇆" },
         { id: "attendance", label: "出勤记录", icon: "◔" },
-        { id: "leave", label: "请假审批", icon: "✓" },
+        { id: "leave", label: "请假", icon: "✓" },
       ],
     },
     {
@@ -643,7 +643,8 @@
       let [title, sub] = TITLES[this.route] || ["页面不存在", ""];
       if (this.profile.role === "student" && this.route === "attendance") { title = "我的出勤"; sub = "仅展示本人记录"; }
       if (this.profile.role === "student" && this.route === "leave") { title = "我的请假"; sub = "提交与查看本人请假"; }
-      if (this.route === "leave" && ["teacher", "academic"].includes(this.profile.role)) { title = "请假记录"; sub = "只读查看；审批仅由辅导员和管理员办理"; }
+      if (this.route === "leave" && this.profile.role === "teacher") { title = "与我课程相关的请假"; sub = "只显示请假时段内本人任课的学生请假"; }
+      if (this.route === "leave" && this.profile.role === "academic") { title = "请假记录"; sub = "只读查看；审批仅由辅导员和管理员办理"; }
       if (this.route === "leave" && this.profile.role === "counselor") { title = "请假审批"; sub = "审批本人负责班级的请假"; }
       if (this.route === "certificates") {
         const cn = this.site?.cert_names || {};

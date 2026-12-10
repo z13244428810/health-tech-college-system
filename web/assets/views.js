@@ -112,10 +112,13 @@
     const ws = Number(s.weeks_start || 1), we = Math.min(20, Number(s.weeks_end || 20));
     return Number(week) >= ws && Number(week) <= we;
   }
+  function scheduleTeacherMatch(s, p) {
+    return s.teacher_id === p.id || (!s.teacher_id && s.teacher_text === p.full_name);
+  }
   function todayCoursesForTeacher(st, p, A) {
     const wd = new Date().getDay() === 0 ? 7 : new Date().getDay();
     const week = semesterWeekNo(A);
-    return st.schedules.filter((s) => s.teacher_id === p.id && Number(s.weekday) === wd && scheduleInWeek(s, week));
+    return st.schedules.filter((s) => scheduleTeacherMatch(s, p) && Number(s.weekday) === wd && scheduleInWeek(s, week));
   }
 
   /* ---------------- 工作台（行政 / 教师） ---------------- */
@@ -1774,7 +1777,7 @@
       { key: "9-10", label: "第 9-10 节", time: "18:00-19:40" },
     ];
     const nowWeek = semesterWeekNo(A);
-    const baseRows = st.schedules.filter((s) => (!s.semester_id || s.semester_id === A.currentSemesterId) && (ui.mode === "class" ? s.class_id === (A.isStudent() ? A.profile.class_id : ui.class) : s.teacher_id === A.profile.id || A.isAdmin()));
+    const baseRows = st.schedules.filter((s) => (!s.semester_id || s.semester_id === A.currentSemesterId) && (ui.mode === "class" ? s.class_id === (A.isStudent() ? A.profile.class_id : ui.class) : scheduleTeacherMatch(s, A.profile) || A.isAdmin()));
     const visible = baseRows.filter((s) => scheduleInWeek(s, ui.week));
     const activeWeek = Number(ui.week || nowWeek);
     const weekRange = weekDateRange(A, activeWeek);
@@ -2791,17 +2794,69 @@
     return { personal: "事假", sick: "病假", official: "公假", other: "其他" }[type] || "事假";
   }
 
+  function leaveTimeWindow(start, end) {
+    const sp = Number(start || 1), ep = Number(end || 10);
+    const ts = sp <= 2 ? "08:00" : sp <= 4 ? "10:00" : sp <= 6 ? "13:30" : sp <= 8 ? "15:30" : "18:00";
+    const te = ep <= 2 ? "09:40" : ep <= 4 ? "11:40" : ep <= 6 ? "15:10" : ep <= 8 ? "17:10" : "19:40";
+    return { ts, te };
+  }
+
+  function leaveDateKeys(x) {
+    if (!x.start_date || !x.end_date) return [];
+    const p = (v) => v.split("-").map(Number);
+    const [sy, sm, sd] = p(x.start_date), [ey, em, ed] = p(x.end_date);
+    const start = Date.UTC(sy, sm - 1, sd), end = Date.UTC(ey, em - 1, ed);
+    const out = [];
+    for (let t = start; t <= end && out.length < 60; t += 86400000) out.push(new Date(t).toISOString().slice(0, 10));
+    return out;
+  }
+
+  function semesterWeekOnDate(A, date) {
+    const sem = A.currentSemester || {};
+    if (!sem.start_date || !date) return null;
+    const p = (v) => v.split("-").map(Number);
+    const [sy, sm, sd] = p(sem.start_date), [dy, dm, dd] = p(date);
+    return Math.floor((Date.UTC(dy, dm - 1, dd) - Date.UTC(sy, sm - 1, sd)) / 604800000) + 1;
+  }
+
+  // 返回该请假记录落在本人任课课程上的具体课次
+  function leaveAffectedCourses(A, x) {
+    const st = A.store;
+    const { ts, te } = leaveTimeWindow(x.start_period, x.end_period);
+    const out = [];
+    leaveDateKeys(x).forEach((date) => {
+      const wd = new Date(`${date}T00:00:00Z`).getUTCDay() || 7;
+      const week = semesterWeekOnDate(A, date);
+      (st.schedules || []).forEach((s) => {
+        if (s.class_id !== x.class_id) return;
+        if (!scheduleTeacherMatch(s, A.profile)) return;
+        if (Number(s.weekday) !== wd) return;
+        const ss = String(s.start_time || "").slice(0, 5), se = String(s.end_time || "").slice(0, 5);
+        if (!(ss < te && se > ts)) return;
+        if (s.semester_id === A.currentSemesterId && week && !scheduleInWeek(s, week)) return;
+        out.push({ date, course_name: s.course_name, start_time: ss, end_time: se });
+      });
+    });
+    return out;
+  }
+
+  function isHeadTeacherOfLeave(A, x) {
+    return A.store.classes.find((c) => c.id === x.class_id)?.head_teacher_id === A.profile.id;
+  }
+
   A.views.leave = function (A) {
     const st = A.store;
     const allLeaves = st.leaves || [];
     A.ui.leave = A.ui.leave || { status: "" };
     // 学生只看本人；辅导员只看自己负责班级并可审批；管理员全部可审批；
-    // 教师、教务可以查看，但不出现审批按钮。
+    // 教师只看请假时段内本人有课的学生请假（班主任可另看本班全量），不出现审批按钮。
     const scoped = A.isStudent()
       ? allLeaves.filter((x) => x.student_id === A.profile.id || x.student_name === A.profile.full_name)
       : (A.isCounselor()
         ? allLeaves.filter((x) => st.classes.find((c) => c.id === x.class_id)?.counselor_id === A.profile.id)
-        : allLeaves);
+        : (A.isTeacher()
+          ? allLeaves.filter((x) => isHeadTeacherOfLeave(A, x) || leaveAffectedCourses(A, x).length)
+          : allLeaves));
     const rows = scoped.filter((x) => !A.ui.leave.status || x.status === A.ui.leave.status);
     const canReview = (x) => {
       if (!A.canOperate("leave")) return false;
@@ -2809,8 +2864,39 @@
       if (!A.isCounselor()) return false;
       return st.classes.find((c) => c.id === x.class_id)?.counselor_id === A.profile.id;
     };
+    const teacherView = A.isTeacher();
+    const title = A.isStudent() ? "我的请假" : (teacherView ? "与我课程相关的请假" : (A.isCounselor() ? "请假审批" : "请假记录"));
+    const desc = A.isStudent()
+      ? "提交后等待辅导员或管理员审批；只能查看本人记录"
+      : (teacherView
+        ? "只显示请假时段内您任课的学生请假；通过后对应课次出勤自动记为准假"
+        : (A.isCounselor()
+          ? "审批本班学生请假；通过后只把有效日期与节次内的出勤记为“准假”"
+          : "只读查看；审批仅由辅导员和管理员办理"));
+    const columns = [
+      { title: "学生", render: (x) => h("div", {}, h("b", {}, x.student_name), h("div", { class: "small muted" }, x.class_name)) },
+      { title: "请假区间", render: (x) => `${x.start_date} 至 ${x.end_date}` },
+      { title: "节次", render: (x) => leavePeriodLabel(x.start_period, x.end_period) },
+      { title: "类型", render: (x) => h("span", { class: "badge info" }, leaveTypeLabel(x.leave_type)) },
+    ];
+    if (teacherView) columns.push({
+      title: "涉及我的课程",
+      render: (x) => {
+        const affected = leaveAffectedCourses(A, x);
+        if (!affected.length) return h("span", { class: "small muted" }, "班主任关注");
+        return h("div", { class: "stack", style: "gap:2px" }, affected.slice(0, 4).map((c) => h("div", { class: "small" },
+          h("b", {}, c.course_name), ` · ${c.date.slice(5)} ${c.start_time}-${c.end_time}`)),
+          affected.length > 4 ? h("div", { class: "small muted" }, `另 ${affected.length - 4} 节`) : null);
+      },
+    });
+    columns.push(
+      { title: "事由", key: "reason" },
+      { title: "状态", render: (x) => b(x.status) },
+      { title: "", render: (x) => h("div", { class: "flex" },
+        x.status === "pending" && canReview(x) ? h("button", { class: "btn btn-sm btn-primary", onclick: () => reviewLeave(A, x, "approved") }, "通过") : null,
+        x.status === "pending" && canReview(x) ? h("button", { class: "btn btn-sm btn-ghost", onclick: () => reviewLeave(A, x, "rejected") }, "驳回") : null), width: "130px" });
     return h("div", {},
-      page(A.isStudent() ? "我的请假" : "请假记录", A.isStudent() ? "提交后等待辅导员或管理员审批；只能查看本人记录" : (A.isCounselor() ? "审批本班学生请假；通过后只把有效日期与节次内的出勤记为“准假”" : "只读查看；审批仅由辅导员和管理员办理"), [
+      page(title, desc, [
         A.isStudent() && A.can("leave") ? h("button", { class: "btn btn-primary", onclick: () => leaveForm(A) }, "提交请假") : null,
         A.can("attendance") ? h("button", { class: "btn btn-ghost", onclick: () => A.go("attendance") }, "出勤记录") : null,
       ]),
@@ -2821,17 +2907,7 @@
         stat("审批通过率", scoped.length ? `${Math.round(scoped.filter((x) => x.status === "approved").length / scoped.length * 100)}%` : "0%", "%", "已通过 / 全部请假")),
       h("div", { class: "card mt-16" },
         filterBar(A, [h("select", { class: "select", onchange: (e) => { A.ui.leave.status = e.target.value; A.render(); } }, selectOptions([{ value: "pending", label: "待审批" }, { value: "approved", label: "已通过" }, { value: "rejected", label: "已驳回" }], A.ui.leave.status, "全部状态")), h("span", { class: "spacer" }), h("span", { class: "small muted" }, `共 ${rows.length} 条`)]),
-        table([
-          { title: "学生", render: (x) => h("div", {}, h("b", {}, x.student_name), h("div", { class: "small muted" }, x.class_name)) },
-          { title: "请假区间", render: (x) => `${x.start_date} 至 ${x.end_date}` },
-          { title: "节次", render: (x) => leavePeriodLabel(x.start_period, x.end_period) },
-          { title: "类型", render: (x) => h("span", { class: "badge info" }, leaveTypeLabel(x.leave_type)) },
-          { title: "事由", key: "reason" },
-          { title: "状态", render: (x) => b(x.status) },
-          { title: "", render: (x) => h("div", { class: "flex" },
-            x.status === "pending" && canReview(x) ? h("button", { class: "btn btn-sm btn-primary", onclick: () => reviewLeave(A, x, "approved") }, "通过") : null,
-            x.status === "pending" && canReview(x) ? h("button", { class: "btn btn-sm btn-ghost", onclick: () => reviewLeave(A, x, "rejected") }, "驳回") : null), width: "130px" },
-        ], rows, { empty: "暂无请假记录" })));
+        table(columns, rows, { empty: teacherView ? "暂无与您课程时间重合的请假" : "暂无请假记录" })));
   };
 
   function reviewLeave(A, x, status) {
