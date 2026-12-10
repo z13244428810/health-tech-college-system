@@ -4348,11 +4348,21 @@
   }
 
   /* ---------------- 设置 ---------------- */
+  function brandLogoUrl(A, path) {
+    if (!path) return "";
+    if (/^https?:\/\//.test(path)) return path;
+    const key = String(path).replace(/^branding\//, "");
+    try {
+      return A.client ? A.client.storage.from("branding").getPublicUrl(key).data.publicUrl : "";
+    } catch (_) { return ""; }
+  }
+
   A.views.settings = function (A) {
     const s = A.site;
+    A.ui.settings = A.ui.settings || { logoFile: null };
     const title = h("input", { class: "input", value: s.title || "健康科技学院", id: "set-title" });
     const sub = h("input", { class: "input", value: s.subtitle || "综合管理系统", id: "set-sub" });
-    const color = h("input", { class: "input", type: "color", value: s.primary_color || "#0f766e", style: "height:38px" });
+    const color = h("input", { class: "input", type: "color", value: s.primary_color || "#0f766e", style: "height:38px", id: "set-color" });
     const normal = h("input", { class: "input", type: "number", value: s.repair_sla_normal_hours || 72, id: "set-normal" });
     const urgent = h("input", { class: "input", type: "number", value: s.repair_sla_urgent_hours || 24, id: "set-urgent" });
     const remind = h("input", { class: "input", type: "number", value: s.task_reminder_hours || 24, id: "set-remind" });
@@ -4372,13 +4382,13 @@
           h("div", { class: "grid grid-2" }, field("普通报修 SLA（小时）", normal), field("紧急报修 SLA（小时）", urgent)),
           field("任务提前提醒（小时）", remind),
           h("div", { class: "flex" },
-            h("button", { class: "btn btn-primary", onclick: () => saveSettings(A) }, "保存设置"),
-            h("button", { class: "btn btn-ghost", onclick: () => A.render() }, "重置")),
-          A.alert("生产环境 site_config 无 UPDATE RLS 策略，只能通过 site-config Edge Function 修改，并写入 operation_log。", "info"))),
+            h("button", { class: "btn btn-primary", id: "save-settings", onclick: () => saveSettings(A) }, "保存设置"),
+            h("button", { class: "btn btn-ghost", onclick: () => { A.ui.settings = { logoFile: null }; A.render(); } }, "重置")),
+          A.alert("保存会写入 site_config 并留痕；Logo 选择后会随本次保存一起上传，无需单独操作。", "info"))),
         h("div", { class: "stack" },
           card("登录页预览", h("div", { class: "preview-card" },
             h("div", { class: "preview-head" },
-              h("div", { class: "logo-mark" }, s.logo_path ? h("img", { src: s.logo_path, style: "width:100%;height:100%;object-fit:cover;border-radius:10px" }) : "康"),
+              h("div", { class: "logo-mark" }, brandLogoUrl(A, s.logo_path) ? h("img", { src: brandLogoUrl(A, s.logo_path), style: "width:100%;height:100%;object-fit:cover;border-radius:10px" }) : "康"),
               h("h3", {}, title.value || "健康科技学院"),
               h("p", {}, sub.value || "综合管理系统"))), { tight: true }),
           card("存储与清理", h("div", { class: "stack small" },
@@ -4393,30 +4403,60 @@
     if (!file) return;
     if (!/image\/(png|jpeg|webp)/.test(file.type)) return toast("仅支持 PNG / JPEG / WebP", "err");
     if (file.size > 2 * 1024 * 1024) return toast("Logo 不得超过 2MB", "err");
+    A.ui.settings = A.ui.settings || {};
+    A.ui.settings.logoFile = file;
     const url = URL.createObjectURL(file);
     A.site.logo_preview = url;
-    A.toast("Logo 已选择（演示预览，生产直传 branding 桶）", "ok");
+    A.toast("Logo 已选择，保存设置时一并上传", "ok");
     const mark = document.querySelector(".preview-head .logo-mark");
     if (mark) mark.replaceChildren(h("img", { src: url, style: "width:100%;height:100%;object-fit:cover;border-radius:10px" }));
   }
 
-  function saveSettings(A) {
-    const patch = {
-      title: document.getElementById("set-title").value.trim() || "健康科技学院",
-      subtitle: document.getElementById("set-sub").value.trim() || "综合管理系统",
-      primary_color: document.querySelector('input[type="color"]').value,
-      repair_sla_normal_hours: Number(document.getElementById("set-normal").value) || 72,
-      repair_sla_urgent_hours: Number(document.getElementById("set-urgent").value) || 24,
-      task_reminder_hours: Number(document.getElementById("set-remind").value) || 24,
-    };
+  function fileToDataUrl(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.onerror = () => reject(new Error("读取 Logo 文件失败"));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function saveSettings(A) {
     if (!A.isAdmin()) return toast("仅管理员可修改", "err");
-    if (A.demo) {
-      A.saveSite(patch);
-      A.demoLog("修改", "系统设置", `标题改为“${patch.title}”`);
+    const val = (id, fallback) => (document.getElementById(id)?.value || "").trim() || fallback;
+    const patch = {
+      title: val("set-title", "健康科技学院"),
+      subtitle: val("set-sub", "综合管理系统"),
+      primary_color: document.getElementById("set-color")?.value || "#0f766e",
+      repair_sla_normal_hours: Number(document.getElementById("set-normal")?.value) || 72,
+      repair_sla_urgent_hours: Number(document.getElementById("set-urgent")?.value) || 24,
+      task_reminder_hours: Number(document.getElementById("set-remind")?.value) || 24,
+    };
+    const btn = document.getElementById("save-settings");
+    const oldText = btn?.textContent || "保存设置";
+    if (btn) { btn.disabled = true; btn.textContent = "保存中…"; }
+    try {
+      const logoFile = A.ui.settings?.logoFile;
+      if (logoFile && !A.demo) patch.logo_data_url = await fileToDataUrl(logoFile);
+      if (A.demo) {
+        A.saveSite(patch);
+        A.demoLog("修改", "系统设置", `标题改为“${patch.title}”`);
+        A.ui.settings = { logoFile: null };
+        A.render();
+        toast("设置已保存（演示写入本地）", "ok");
+        return;
+      }
+      const res = await A.invoke("site-config", patch);
+      if (res?.data) A.site = Object.assign({}, A.site, res.data);
+      A.ui.settings = { logoFile: null };
+      await A.hydrate();
       A.render();
-      toast("设置已保存（演示写入本地）", "ok");
-    } else {
-      A.action({ fn: "site-config", body: patch, demo: () => A.saveSite(patch), action: "修改", module: "系统设置", detail: `标题改为“${patch.title}”`, success: "设置已保存" });
+      toast("设置已保存", "ok");
+    } catch (e) {
+      A.toast("保存失败：" + A.humanError(e), "err");
+    } finally {
+      const current = document.getElementById("save-settings");
+      if (current) { current.disabled = false; current.textContent = oldText; }
     }
   }
 

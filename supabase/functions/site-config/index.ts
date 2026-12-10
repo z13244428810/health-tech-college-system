@@ -25,6 +25,7 @@ Deno.serve((req) =>
       title?: string;
       subtitle?: string;
       logo_path?: string | null;
+      logo_data_url?: string | null;
       primary_color?: string;
       repair_sla_normal_hours?: number;
       repair_sla_urgent_hours?: number;
@@ -42,10 +43,29 @@ Deno.serve((req) =>
 
     const title = body.title === undefined ? before.title : String(body.title).trim();
     const subtitle = body.subtitle === undefined ? before.subtitle : String(body.subtitle).trim();
-    assert(title.length >= 2 && title.length <= 40, "标题需为 2-40 字");
-    assert(subtitle.length <= 60, "副标题不超过 60 字");
+    assert(title.length >= 2 && title.length <= 80, "标题需为 2-80 字");
+    assert(subtitle.length <= 120, "副标题不超过 120 字");
 
-    const logoPath = body.logo_path === undefined ? before.logo_path : body.logo_path;
+    let logoPath = body.logo_path === undefined ? before.logo_path : body.logo_path;
+    if (body.logo_data_url) {
+      const match = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=\s]+)$/.exec(body.logo_data_url);
+      assert(match, "Logo 仅支持 PNG / JPEG / WebP");
+      const ext = match[1] === "jpeg" ? "jpg" : match[1];
+      let bytes: Uint8Array;
+      try {
+        bytes = Uint8Array.from(atob(match[2].replace(/\s/g, "")), (c) => c.charCodeAt(0));
+      } catch {
+        throw new HttpError(400, "VALIDATION_FAILED", "Logo 图片数据不合法");
+      }
+      assert(bytes.length > 0 && bytes.length <= 2 * 1024 * 1024, "Logo 不得超过 2MB");
+      const key = `logo-${Date.now()}-${crypto.randomUUID().slice(0, 8)}.${ext}`;
+      const { error: uploadError } = await db.storage.from("branding").upload(key, bytes, {
+        contentType: `image/${match[1]}`,
+        upsert: false,
+      });
+      if (uploadError) throw new HttpError(500, "UPLOAD_FAILED", `Logo 上传失败：${uploadError.message}`);
+      logoPath = `branding/${key}`;
+    }
     if (logoPath) {
       assert(/^branding\/[A-Za-z0-9._-]+$/.test(logoPath), "Logo 路径不合法");
       const { data: obj } = await db.storage.from("branding").list("", { search: logoPath.replace("branding/", "") });
@@ -156,7 +176,8 @@ Deno.serve((req) =>
 
     // 替换 Logo：删除旧对象（失败只告警，不回滚配置）
     if (before.logo_path && before.logo_path !== logoPath) {
-      const { error: removeError } = await db.storage.from("branding").remove([before.logo_path]);
+      const oldKey = String(before.logo_path).replace(/^branding\//, "");
+      const { error: removeError } = await db.storage.from("branding").remove([oldKey]);
       if (removeError) console.warn("[site-config] old logo remove failed", removeError.message);
     }
 
