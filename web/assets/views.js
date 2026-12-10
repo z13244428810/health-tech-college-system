@@ -960,6 +960,7 @@
   /* ---------------- 房间 ---------------- */
   A.views.rooms = function (A) {
     const st = A.store;
+    const roomOwner = (r) => r.owner_name || (A.store.users || []).find((u) => u.id === r.owner_id)?.full_name || "未指定";
     const totalQty = st.rooms.reduce((s, x) => s + Number(x.total_qty || 0), 0);
     const totalVal = st.rooms.reduce((s, x) => s + Number(x.total_value || 0), 0);
     const actions = [
@@ -978,7 +979,7 @@
         st.rooms.map((r) => h("div", { class: "room-card", onclick: () => roomDetail(A, r) },
           h("div", { class: "rc-top" },
             h("div", { style: "flex:1" }, h("div", { class: "rc-code" }, r.code), h("h4", { style: "margin-top:6px" }, r.name),
-              h("div", { class: "rc-meta" }, `${r.building || ""} ${r.floor || ""} · ${r.room_type || "未分类"} · 责任人 ${r.owner_name || "未指定"}`)),
+              h("div", { class: "rc-meta" }, `${r.building || ""} ${r.floor || ""} · ${r.room_type || "未分类"} · 责任人 ${roomOwner(r)}`)),
             h("span", { class: "badge brand" }, `${r.asset_kinds || 0} 类`)),
           h("div", { class: "rc-nums" },
             h("div", {}, h("b", {}, num(r.total_qty)), h("span", {}, "总数量")),
@@ -1002,7 +1003,7 @@
       h("div", { class: "stack" },
         detailGrid([
           ["房间编号", r.code], ["房间名称", r.name], ["楼栋 / 楼层", `${r.building || "—"} / ${r.floor || "—"}`],
-          ["类型", r.room_type], ["责任人", r.owner_name || "未指定"], ["资产合计", `${num(r.total_qty)} 件 · ${money(r.total_value)}`],
+          ["类型", r.room_type], ["责任人", r.owner_name || (A.store.users || []).find((u) => u.id === r.owner_id)?.full_name || "未指定"], ["资产合计", `${num(r.total_qty)} 件 · ${money(r.total_value)}`],
         ]),
         h("div", { class: "flex-between" }, h("h3", { style: "margin:0;font-size:15px" }, "屋内物件清单"), h("button", { class: "btn btn-sm btn-ghost", onclick: () => roomExport(A, r, rows) }, "导出本房间")),
         table([
@@ -1044,7 +1045,7 @@
 
   function exportRooms(A) {
     downloadCsv("房间资产汇总.csv", ["房间编号", "房间名称", "楼栋", "楼层", "类型", "责任人", "物品种类", "总数量", "总价值"],
-      A.store.rooms.map((r) => [r.code, r.name, r.building, r.floor, r.room_type, r.owner_name || "", r.asset_kinds || 0, r.total_qty, r.total_value]));
+      A.store.rooms.map((r) => [r.code, r.name, r.building, r.floor, r.room_type, r.owner_name || (A.store.users || []).find((u) => u.id === r.owner_id)?.full_name || "", r.asset_kinds || 0, r.total_qty, r.total_value]));
     A.demoLog("导出", "房间", `房间 ${A.store.rooms.length} 间`);
     toast("已导出房间汇总（生产含汇总页 + 明细页）", "ok");
   }
@@ -1055,22 +1056,27 @@
     const building = h("input", { class: "input", value: existing?.building || "", placeholder: "如 A栋" });
     const floor = h("input", { class: "input", value: existing?.floor || "", placeholder: "如 1F" });
     const type = h("select", { class: "select" }, selectOptions(["实训室", "教室", "机房", "仓库", "办公室"], existing?.room_type || "实训室"));
+    const owner = h("select", { class: "select" }, selectOptions(
+      (A.store.users || []).filter((u) => u.is_active !== false && u.role !== "student").map((u) => ({ value: u.id, label: `${u.full_name}（${u.login_no}）` })),
+      existing?.owner_id || "", "暂不指定责任人"));
     const note = h("input", { class: "input", value: existing?.note || "", placeholder: "备注，可选" });
     A.modal({
       title: existing ? "编辑房间" : "新增房间", width: "620px",
       body: h("div", { class: "stack" },
         h("div", { class: "grid grid-2" }, field("房间编号", code), field("房间名称", name)),
         h("div", { class: "grid grid-3" }, field("楼栋", building), field("楼层", floor), field("房间类型", type)),
+        field("房间责任人（可空）", owner),
         field("备注", note),
         A.alert("编号在在用房间中唯一；房间内已有资产时不能删除房间。", "info")),
       footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "取消"),
         h("button", { class: "btn btn-primary", onclick: async () => {
-          const payload = { code: code.value.trim(), name: name.value.trim(), building: building.value.trim() || null, floor: floor.value.trim() || null, room_type: type.value, note: note.value.trim() || null };
+          const payload = { code: code.value.trim(), name: name.value.trim(), building: building.value.trim() || null, floor: floor.value.trim() || null, room_type: type.value, owner_id: owner.value || null, note: note.value.trim() || null };
+          const ownerName = owner.value ? (A.store.users || []).find((u) => u.id === owner.value)?.full_name || null : null;
           if (!payload.code || !payload.name) return toast("编号与名称必填", "err");
           try {
             if (A.demo) {
-              if (existing) Object.assign(existing, payload);
-              else A.store.rooms.push({ id: "room-" + Date.now(), ...payload, total_qty: 0, total_value: 0, asset_kinds: 0 });
+              if (existing) Object.assign(existing, payload, { owner_name: ownerName });
+              else A.store.rooms.push({ id: "room-" + Date.now(), ...payload, owner_name: ownerName, total_qty: 0, total_value: 0, asset_kinds: 0 });
               A.demoLog(existing ? "修改" : "新增", "房间", `${payload.code} ${payload.name}`);
               A.closeModal(); A.render(); return toast(existing ? "房间已更新" : "房间已新增", "ok");
             }
