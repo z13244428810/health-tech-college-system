@@ -468,7 +468,7 @@
       value: rows.reduce((sum, x) => sum + Number(x.subtotal || 0), 0),
     };
     const rightActions = [
-      h("button", { class: "btn btn-ghost", onclick: () => downloadCsv("房间资产导入模板.csv", ["品名", "类型", "单价", "数量", "资产编号", "房间编号"], []) }, "下载模板"),
+      h("button", { class: "btn btn-ghost", onclick: () => downloadCsv("房间资产导入模板.csv", ["品名", "类型", "单价", "数量", "单位", "资产编号", "房间编号"], []) }, "下载模板"),
       h("button", { class: "btn btn-ghost", onclick: () => exportAssets(A, rows) }, "导出"),
       A.canOperate("assets") ? h("button", { class: "btn btn-ghost", onclick: () => importAssetsModal(A) }, "批量导入") : null,
       A.canOperate("assets") ? h("button", { class: "btn btn-danger", disabled: selected.size === 0, onclick: () => batchDeleteAssets(A, [...selected]) }, selected.size ? `批量删除 (${selected.size})` : "批量删除") : null,
@@ -515,6 +515,14 @@
           { title: "设备", render: (x) => h("div", {}, h("b", {}, x.asset_name), h("div", { class: "small muted" }, `${x.category || "未分类"} · ${x.spec || "—"}`)) },
           { title: "资产编号", render: (x) => h("span", { class: "mono small" }, x.asset_code || "—"), width: "120px" },
           { title: "数量", align: "right", render: (x) => h("span", { class: "mono strong" }, num(x.qty)), width: "80px" },
+          { title: "单位", render: (x) => {
+            const asset = st.assets.find((a) => a.id === x.asset_id);
+            return h("input", {
+              class: "input", style: "width:70px;height:30px;text-align:center", maxlength: "10",
+              value: x.unit || "", placeholder: "—", disabled: !A.canOperate("assets"),
+              onchange: (e) => asset && setAssetUnit(A, asset, e.target.value),
+            });
+          }, width: "86px" },
           { title: "单价", align: "right", render: (x) => money(x.unit_price), width: "100px" },
           { title: "金额", align: "right", render: (x) => h("span", { class: "mono" }, money(x.subtotal)), width: "110px" },
           { title: "责任人", render: (x) => x.owner_name || "—", width: "100px" },
@@ -525,6 +533,22 @@
         ], rows, { empty: "该筛选条件下暂无房间设备" }),
         h("div", { class: "table-foot" }, h("span", {}, `显示 ${rows.length} 条 · 每行 = 一个房间的一种设备`), h("span", { class: "pager" }, h("button", { class: "on" }, "1")))));
   };
+
+  async function setAssetUnit(A, asset, value) {
+    const v = String(value || "").trim().slice(0, 10) || null;
+    if ((asset.unit || null) === v) return;
+    try {
+      if (A.demo) {
+        asset.unit = v;
+        A.render();
+        return toast(v ? `单位已设为「${v}」` : "已清空单位", "ok");
+      }
+      await A.invoke("asset-admin", { action: "update", asset_id: asset.id, asset: { unit: v } });
+      asset.unit = v;
+      A.render();
+      toast(v ? `单位已设为「${v}」` : "已清空单位", "ok");
+    } catch (e) { toast(A.humanError(e), "err"); }
+  }
 
   function assignAssetRoom(A, row, toRoomId) {
     if (!A.canOperate("assets")) return toast("当前账号没有资产操作权限", "err");
@@ -597,8 +621,8 @@
   }
 
   function exportAssets(A, rows) {
-    const header = ["房间编号", "房间", "设备名称", "资产编号", "类型", "规格", "数量", "单价", "金额", "责任人"];
-    const data = rows.map((r) => [r.room_code || "", r.room_name || "未分配", r.asset_name || r.name || "", r.asset_code || r.code || "", r.category || "", r.spec || "", r.qty ?? "", r.unit_price ?? "", r.subtotal ?? "", r.owner_name || ""]);
+    const header = ["房间编号", "房间", "设备名称", "资产编号", "类型", "规格", "数量", "单位", "单价", "金额", "责任人"];
+    const data = rows.map((r) => [r.room_code || "", r.room_name || "未分配", r.asset_name || r.name || "", r.asset_code || r.code || "", r.category || "", r.spec || "", r.qty ?? "", r.unit || "", r.unit_price ?? "", r.subtotal ?? "", r.owner_name || ""]);
     downloadCsv(`房间资产台账_${fmtDate(new Date()).replace(/-/g, "")}.csv`, header, data);
     A.demoLog("导出", "资产", `房间资产 ${rows.length} 行`);
     A.store.exports.unshift({ id: "exp-" + Date.now(), actor_name: A.profile.full_name, module: "资产", row_count: rows.length, file_name: "房间资产台账.csv", created_at: new Date().toISOString() });
@@ -614,7 +638,7 @@
       h("div", { class: "stack" },
         detailGrid([
           ["资产编号", r.code], ["类型", r.category], ["规格", r.spec],
-          ["单价", money(r.unit_price)], ["台账总量", num(r.quantity)], ["总价", money(r.total_price)],
+          ["单位", r.unit || "—"], ["单价", money(r.unit_price)], ["台账总量", num(r.quantity)], ["总价", money(r.total_price)],
           ["房间库存合计", num(dists.reduce((sum, d) => sum + Number(d.qty || 0), 0))],
           ["责任人", r.owner_name || "—"], ["购置日期", r.purchase_date || "—"],
           ["保质期", r.expiry_date || "—"], ["低库存预警", r.low_stock ? "是" : "否"],
@@ -639,6 +663,7 @@
     const spec = h("input", { class: "input", placeholder: "规格型号，可选" });
     const price = h("input", { class: "input", type: "number", min: "0", step: "0.01", value: "0" });
     const qty = h("input", { class: "input", type: "number", min: "0", step: "1", value: "1" });
+    const unit = h("input", { class: "input", maxlength: "10", placeholder: "如 个 / 台 / 套 / 把" });
     const room = h("select", { class: "select" }, selectOptions(A.store.rooms.map((r) => ({ value: r.id, label: `${r.code} ${r.name}` })), presetRoomId || "", "暂不分配房间"));
     const purchase = h("input", { class: "input", type: "date" });
     const expiry = h("input", { class: "input", type: "date" });
@@ -650,8 +675,8 @@
         A.alert("数量就是该房间的设备数量；选择房间后直接形成房间库存，不再区分“已分布 / 可用”。编号留空表示无编号。", "info"),
         h("div", { class: "grid grid-2" }, field("品名", name), field("资产编号", code)),
         h("div", { class: "grid grid-2" }, field("类型", category), field("规格型号", spec)),
-        h("div", { class: "grid grid-3" }, field("单价（元）", price), field("该房间数量", qty), field("低库存阈值", threshold)),
-        field("所在房间", room),
+        h("div", { class: "grid grid-3" }, field("单价（元）", price), field("该房间数量", qty), field("计量单位", unit)),
+        h("div", { class: "grid grid-2" }, field("所在房间", room), field("低库存阈值", threshold)),
         h("div", { class: "grid grid-2" }, field("购置日期", purchase), field("保质期 / 保修到期", expiry)),
         field("备注", note)),
       footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "取消"),
@@ -659,6 +684,7 @@
           const payload = {
             name: name.value.trim(), code: code.value.trim() || null,
             category: category.value.trim() || null, spec: spec.value.trim() || null,
+            unit: unit.value.trim() || null,
             unit_price: Number(price.value || 0), quantity: Number(qty.value || 0),
             room_id: room.value || null, purchase_date: purchase.value || null,
             expiry_date: expiry.value || null, low_stock_threshold: Number(threshold.value || 0),
@@ -692,6 +718,7 @@
     const spec = h("input", { class: "input", value: r.spec || "", placeholder: "规格型号，可选" });
     const price = h("input", { class: "input", type: "number", min: "0", step: "0.01", value: String(r.unit_price ?? 0) });
     const qty = h("input", { class: "input", type: "number", min: "0", step: "1", value: String(r.quantity ?? 0) });
+    const unit = h("input", { class: "input", maxlength: "10", value: r.unit || "", placeholder: "如 个 / 台 / 套 / 把" });
     const room = h("select", { class: "select" }, selectOptions(A.store.rooms.map((x) => ({ value: x.id, label: `${x.code} ${x.name}` })), r.room_id || "", "暂不指定主要房间"));
     const owner = h("select", { class: "select" }, selectOptions((A.store.users || []).filter((u) => u.is_active !== false).map((u) => ({ value: u.id, label: `${u.full_name}（${u.login_no}）` })), r.owner_id || "", "暂不指定责任人"));
     const status = h("select", { class: "select" }, selectOptions([
@@ -705,11 +732,11 @@
       title: `编辑资产 · ${r.name}`,
       width: "760px",
       body: h("div", { class: "stack" },
-        A.alert(`单房间资产保存后，房间库存会同步为这里填写的数量；多房间资产请用“房间调拨”调整分布。当前台账总量 ${num(r.quantity ?? 0)} 件。`, "info"),
+        A.alert(`单房间资产保存后，房间库存会同步为这里填写的数量；多房间资产请用“房间调拨”调整分布。当前台账总量 ${num(r.quantity ?? 0)} ${r.unit || "件"}。`, "info"),
         h("div", { class: "grid grid-2" }, field("品名", name), field("资产编号", code)),
         h("div", { class: "grid grid-2" }, field("类型", category), field("规格型号", spec)),
-        h("div", { class: "grid grid-3" }, field("单价（元）", price), field("该房间数量", qty), field("低库存阈值", threshold)),
-        h("div", { class: "grid grid-2" }, field("所在房间", room), field("责任人", owner)),
+        h("div", { class: "grid grid-3" }, field("单价（元）", price), field("该房间数量", qty), field("计量单位", unit)),
+        h("div", { class: "grid grid-3" }, field("所在房间", room), field("责任人", owner), field("低库存阈值", threshold)),
         h("div", { class: "grid grid-3" }, field("状态", status), field("购置日期", purchase), field("保质期 / 保修到期", expiry)),
         field("备注", note)),
       footer: [h("button", { class: "btn btn-ghost", onclick: () => A.closeModal() }, "取消"),
@@ -717,6 +744,7 @@
           const payload = {
             name: name.value.trim(), code: code.value.trim() || null,
             category: category.value.trim() || null, spec: spec.value.trim() || null,
+            unit: unit.value.trim() || null,
             unit_price: Number(price.value || 0), quantity: Number(qty.value || 0),
             room_id: room.value || null, owner_id: owner.value || null,
             purchase_date: purchase.value || null, expiry_date: expiry.value || null,
@@ -806,7 +834,7 @@
     };
     const map = {
       name: col("品名", "名称", "name"), category: col("类型", "category"), price: col("单价", "unit_price"),
-      qty: col("数量", "quantity"), code: col("资产编号", "编号", "code"),
+      qty: col("数量", "quantity"), unit: col("单位", "计量单位", "unit"), code: col("资产编号", "编号", "code"),
       room: col("房间编号", "房间", "房间名称", "存放位置", "room_code"),
       owner: col("责任人", "owner"), purchase: col("购置日期", "purchase_date"), expiry: col("保质期", "expiry_date"),
       threshold: col("低库存预警", "低库存阈值", "low_stock_threshold"),
@@ -828,6 +856,7 @@
       else if (roomText && !matchedRoom) errors.push([i + 2, `房间「${roomText}」不存在，请检查房间编号`, r.join(",")]);
       else parsed.push({
         name, category: r[map.category] || "未分类", unit_price: price, quantity: qty,
+        unit: map.unit >= 0 ? String(r[map.unit] || "").trim().slice(0, 10) : "",
         code: r[map.code] || "", room_code: matchedRoom?.code || "", room_id: matchedRoom?.id || null,
         owner_name: r[map.owner] || "",
         purchase_date: r[map.purchase] || null, expiry_date: r[map.expiry] || null,
@@ -844,6 +873,7 @@
       h("div", { style: "max-height:320px;overflow:auto" }, table([
         { title: "行", render: (x, i) => i + 2, width: "48px" }, { title: "品名", key: "name" },
         { title: "数量", align: "right", render: (x) => num(x.quantity), width: "72px" },
+        { title: "单位", render: (x) => x.unit || "—", width: "64px" },
         { title: "单价", align: "right", render: (x) => money(x.unit_price), width: "88px" },
         { title: "房间", render: (x) => h("select", { class: "select", style: "min-width:150px", onchange: (e) => {
           x.room_id = e.target.value || null;
@@ -868,7 +898,7 @@
         const existing = updateExisting && r.code ? A.store.assets.find((x) => x.code === r.code) : null;
         if (existing) {
           Object.assign(existing, {
-            name: r.name, category: r.category, spec: "", unit_price: r.unit_price,
+            name: r.name, category: r.category, spec: "", unit: r.unit || null, unit_price: r.unit_price,
             quantity: r.quantity, total_price: r.unit_price * r.quantity,
             owner_name: r.owner_name, purchase_date: r.purchase_date, expiry_date: r.expiry_date,
             low_stock_threshold: Number(r.low_stock_threshold || 0) || 0,
@@ -885,7 +915,7 @@
         } else {
           const asset = {
             id: "imp-" + Date.now() + i, code: r.code || `IMP-${Date.now()}`, name: r.name, category: r.category,
-            spec: "", unit_price: r.unit_price, quantity: r.quantity, total_price: r.unit_price * r.quantity,
+            spec: "", unit: r.unit || null, unit_price: r.unit_price, quantity: r.quantity, total_price: r.unit_price * r.quantity,
             distributed_qty: room ? r.quantity : 0, undistributed_qty: room ? 0 : r.quantity,
             room_id: room?.id || null, room_name: room?.name || null,
             owner_name: r.owner_name, purchase_date: r.purchase_date, expiry_date: r.expiry_date,
@@ -916,8 +946,8 @@
   }
 
   function downloadAssetTemplate(A) {
-    const headers = ["品名", "类型", "单价", "数量", "资产编号", "房间编号", "责任人", "购置日期", "保质期", "低库存阈值"];
-    const widths = [24, 16, 10, 10, 20, 16, 14, 14, 14, 14].map((wch) => ({ wch }));
+    const headers = ["品名", "类型", "单价", "数量", "单位", "资产编号", "房间编号", "责任人", "购置日期", "保质期", "低库存阈值"];
+    const widths = [24, 16, 10, 10, 8, 20, 16, 14, 14, 14, 14].map((wch) => ({ wch }));
     import("https://cdn.jsdelivr.net/npm/xlsx@0.18.5/+esm").then((mod) => {
       const XLSX = mod.default || mod;
       const wb = XLSX.utils.book_new();

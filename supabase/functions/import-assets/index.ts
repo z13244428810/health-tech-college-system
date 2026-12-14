@@ -12,6 +12,7 @@ interface AssetRow {
   name?: string;
   category?: string;
   spec?: string;
+  unit?: string | null;
   unit_price?: number | string;
   quantity?: number | string;
   room_id?: string | null;
@@ -92,6 +93,7 @@ Deno.serve((req) =>
           name,
           category: row.category ? String(row.category).trim() : null,
           spec: row.spec ? String(row.spec).trim() : null,
+          unit: row.unit ? String(row.unit).trim().slice(0, 10) : null,
           unit_price: unitPrice,
           quantity,
           owner_id: row.owner_id ?? existingAsset?.owner_id ?? null,

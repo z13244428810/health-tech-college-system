@@ -10,6 +10,7 @@ interface AssetInput {
   name?: string;
   category?: string | null;
   spec?: string | null;
+  unit?: string | null;
   unit_price?: number | string;
   quantity?: number | string;
   room_id?: string | null;
@@ -52,6 +53,7 @@ async function createAsset(db: ReturnType<typeof serviceClient>, input: AssetInp
     name,
     category: textOrNull(input.category, 60),
     spec: textOrNull(input.spec, 120),
+    unit: textOrNull(input.unit, 10),
     unit_price: unitPrice,
     quantity,
     room_id: roomId,
@@ -82,7 +84,7 @@ async function createAsset(db: ReturnType<typeof serviceClient>, input: AssetInp
 
 async function updateAsset(db: ReturnType<typeof serviceClient>, id: string, input: AssetInput) {
   const { data: existing, error: loadError } = await db.from("assets")
-    .select("id, code, name, category, spec, unit_price, quantity, room_id, owner_id, purchase_date, expiry_date, low_stock_threshold, status, note")
+    .select("id, code, name, category, spec, unit, unit_price, quantity, room_id, owner_id, purchase_date, expiry_date, low_stock_threshold, status, note")
     .eq("id", id).maybeSingle();
   if (loadError) throw new HttpError(500, "INTERNAL", `读取资产失败：${loadError.message}`);
   if (!existing) throw new HttpError(404, "NOT_FOUND", "资产不存在或已删除");
@@ -136,6 +138,7 @@ async function updateAsset(db: ReturnType<typeof serviceClient>, id: string, inp
     name,
     category: input.category === undefined ? existing.category : textOrNull(input.category, 60),
     spec: input.spec === undefined ? existing.spec : textOrNull(input.spec, 120),
+    unit: input.unit === undefined ? existing.unit : textOrNull(input.unit, 10),
     unit_price: unitPrice,
     quantity,
     room_id: roomId,
