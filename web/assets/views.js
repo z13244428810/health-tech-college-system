@@ -2889,12 +2889,14 @@
           affected.length > 4 ? h("div", { class: "small muted" }, `另 ${affected.length - 4} 节`) : null);
       },
     });
+    const canDelete = () => A.isAdmin();
     columns.push(
       { title: "事由", key: "reason" },
       { title: "状态", render: (x) => b(x.status) },
       { title: "", render: (x) => h("div", { class: "flex" },
         x.status === "pending" && canReview(x) ? h("button", { class: "btn btn-sm btn-primary", onclick: () => reviewLeave(A, x, "approved") }, "通过") : null,
-        x.status === "pending" && canReview(x) ? h("button", { class: "btn btn-sm btn-ghost", onclick: () => reviewLeave(A, x, "rejected") }, "驳回") : null), width: "130px" });
+        x.status === "pending" && canReview(x) ? h("button", { class: "btn btn-sm btn-ghost", onclick: () => reviewLeave(A, x, "rejected") }, "驳回") : null,
+        canDelete() ? h("button", { class: "btn btn-sm btn-danger", onclick: () => deleteLeave(A, x) }, "删除") : null), width: canDelete() ? "220px" : "130px" });
     return h("div", {},
       page(title, desc, [
         A.isStudent() && A.can("leave") ? h("button", { class: "btn btn-primary", onclick: () => leaveForm(A) }, "提交请假") : null,
@@ -2912,6 +2914,30 @@
 
   function reviewLeave(A, x, status) {
     A.action({ fn: "leave-review", body: { leave_id: x.id, decision: status === "approved" ? "approve" : "reject" }, demo: () => { x.status = status; }, action: status === "approved" ? "通过" : "驳回", module: "请假", detail: `${x.student_name} ${x.start_date}`, success: status === "approved" ? "已通过并联动准假" : "已驳回" });
+  }
+
+  function deleteLeave(A, x) {
+    if (!A.isAdmin()) return toast("仅管理员可删除请假记录", "err");
+    const note = x.status === "approved"
+      ? "该请假已通过，删除后请假区间内由本次审批记为“准假”的出勤记录会恢复为“出勤”。删除后记录不可恢复（操作日志仍保留）。"
+      : "删除后记录不可恢复（操作日志仍保留）。";
+    confirm(A, `删除「${x.student_name}」的请假记录？`, `${x.start_date} 至 ${x.end_date} · ${leavePeriodLabel(x.start_period, x.end_period)} · ${leaveTypeLabel(x.leave_type)}。${note}`, async () => {
+      if (A.demo) {
+        A.store.leaves = A.store.leaves.filter((y) => y.id !== x.id);
+        A.demoLog("删除", "请假", `${x.student_name} ${x.start_date}`);
+        A.render();
+        return toast("请假记录已删除", "ok");
+      }
+      try {
+        const res = await A.invoke("leave-review", { action: "delete", leave_id: x.id });
+        await A.hydrate();
+        A.render();
+        const reverted = Number(res?.data?.reverted_attendance || 0);
+        toast(reverted ? `请假记录已删除，另有 ${reverted} 条出勤恢复为“出勤”` : "请假记录已删除", "ok");
+      } catch (e) {
+        toast("删除失败：" + A.humanError(e), "err");
+      }
+    }, "确认删除");
   }
 
   function leaveForm(A) {
