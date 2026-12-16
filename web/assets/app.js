@@ -905,7 +905,7 @@
         }
       };
       const [semester, profiles, classes, rooms, assets, roomAssets, loans, loanItems, loanSteps, loanReturnSteps, repairs, repairSteps, schedules, changes, overrides, tasks, leaves, grants, notifications, notices, operationLogs, exportLogs, exportWeekly, operationWeekly, moduleDistribution, certificates] = await Promise.all([
-        q("semesters", "id, name, start_date, end_date, current_week, is_current", (r) => r.eq("is_current", true).maybeSingle()),
+        q("semesters", "id, name, start_date, end_date, current_week, week_set_at, is_current", (r) => r.eq("is_current", true).maybeSingle()),
         q("profiles", "id, login_no, full_name, role, class_id, phone, email, is_active, must_change_password"),
         q("classes", "id, name, grade, major, head_teacher_id, counselor_id", (r) => r.is("deleted_at", null).eq("is_active", true)),
         q("v_room_summary"),

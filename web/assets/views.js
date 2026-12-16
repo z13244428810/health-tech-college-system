@@ -81,13 +81,40 @@
   function ROLE_NAME(r) { return { admin: "管理员", academic: "教务", teacher: "教师", counselor: "辅导员", student: "学生" }[r] || r; }
   function relTime(v) { return A.relTime(v); }
   function num(v) { return A.num(v); }
+  // 学期总周数：按起止日期算，最多 20 周
+  function semesterTotalWeeks(sem) {
+    const start = sem.start_date ? new Date(`${sem.start_date}T00:00:00`) : new Date("2026-09-01T00:00:00");
+    const end = sem.end_date ? new Date(`${sem.end_date}T00:00:00`) : new Date(start.getTime() + 139 * 86400000);
+    const days = Math.round((end - start) / 86400000) + 1;
+    return Math.min(20, Math.max(1, Math.ceil(days / 7)));
+  }
+  // 当前教学周：手动设定过就按“设定周数 + 距设定日经过的周数”自动推进；没设过按开学日期推算。
   function semesterWeekNo(A, date = new Date()) {
     const sem = A.currentSemester || {};
-    if (sem.current_week) return Math.min(20, Math.max(1, Number(sem.current_week)));
-    const start = sem.start_date ? new Date(`${sem.start_date}T00:00:00`) : new Date("2026-09-01T00:00:00");
+    const total = semesterTotalWeeks(sem);
     const d = new Date(date); d.setHours(0, 0, 0, 0);
-    const diff = Math.floor((d - start) / 86400000 / 7) + 1;
-    return Math.min(20, Math.max(1, diff));
+    const base = Number(sem.current_week);
+    const anchor = sem.week_set_at ? new Date(sem.week_set_at) : null;
+    if (Number.isFinite(base) && base >= 1 && anchor && !Number.isNaN(anchor.getTime())) {
+      anchor.setHours(0, 0, 0, 0);
+      const passed = Math.floor((d - anchor) / 86400000 / 7);
+      return Math.min(total, Math.max(1, Math.round(base) + passed));
+    }
+    const start = sem.start_date ? new Date(`${sem.start_date}T00:00:00`) : new Date("2026-09-01T00:00:00");
+    return Math.min(total, Math.max(1, Math.floor((d - start) / 86400000 / 7) + 1));
+  }
+  // 自动推进说明文案
+  function semesterWeekHint(A) {
+    const sem = A.currentSemester || {};
+    const total = semesterTotalWeeks(sem);
+    if (sem.current_week && sem.week_set_at) {
+      const at = new Date(sem.week_set_at);
+      const today = new Date(); today.setHours(0, 0, 0, 0); at.setHours(0, 0, 0, 0);
+      const passedDays = Math.floor((today - at) / 86400000);
+      const toNext = 7 - (((passedDays % 7) + 7) % 7);
+      return `第 ${semesterWeekNo(A)} / ${total} 周 · 设于 ${fmtDate(new Date(sem.week_set_at))}，每周自动 +1（${toNext === 1 ? "明天" : `${toNext} 天后`}进周）`;
+    }
+    return `第 ${semesterWeekNo(A)} / ${total} 周 · 按开学日期自动推算`;
   }
   function scheduleWeekText(s) {
     const ws = Number(s.weeks_start || 1), we = Math.min(20, Number(s.weeks_end || 20));
@@ -1856,11 +1883,12 @@
         filterBar(A, [
           h("select", { class: "select", onchange: (e) => { ui.semester = e.target.value; A.render(); } }, selectOptions([A.currentSemesterName || "2026-2027-1"], ui.semester)),
           h("select", { class: "select", onchange: (e) => { ui.week = e.target.value; A.render(); } }, selectOptions(
-            Array.from({ length: 20 }, (_, i) => ({ value: String(i + 1), label: `第 ${i + 1} 周${i + 1 === nowWeek ? "（本周）" : ""}` })), ui.week, "全部周次")),
-          A.isAdmin() ? h("div", { class: "flex", style: "align-items:center;gap:6px" },
+            Array.from({ length: semesterTotalWeeks(A.currentSemester || {}) }, (_, i) => ({ value: String(i + 1), label: `第 ${i + 1} 周${i + 1 === nowWeek ? "（本周）" : ""}` })), ui.week, "全部周次")),
+          A.canOperate("schedule") ? h("div", { class: "flex", style: "align-items:center;gap:6px" },
             h("span", { class: "small muted" }, "当前周"),
-            h("input", { class: "input", id: "current-week", type: "number", min: 1, max: 20, value: nowWeek, style: "width:78px;padding:6px 8px" }),
-            h("button", { class: "btn btn-sm btn-ghost", onclick: () => saveCurrentWeek(A) }, "保存")) : null,
+            h("input", { class: "input", id: "current-week", type: "number", min: 1, max: semesterTotalWeeks(A.currentSemester || {}), value: nowWeek, style: "width:78px;padding:6px 8px" }),
+            h("button", { class: "btn btn-sm btn-ghost", onclick: () => saveCurrentWeek(A) }, "保存"),
+            h("span", { class: "small muted", title: "不手动改时，每周自动 +1 周" }, semesterWeekHint(A))) : null,
           A.isStudent()
             ? h("span", { class: "badge brand" }, st.classes.find((c) => c.id === A.profile.class_id)?.name || "本班")
             : h("select", { class: "select", onchange: (e) => { ui.class = e.target.value; A.render(); } }, selectOptions(st.classes.map((c) => ({ value: c.id, label: c.name })), ui.class)),
@@ -1901,21 +1929,28 @@
   async function saveCurrentWeek(A) {
     const el = document.getElementById("current-week");
     const value = Number(el?.value);
-    if (!Number.isInteger(value) || value < 1 || value > 20) return toast("当前周需为 1-20 的整数", "err");
+    const total = semesterTotalWeeks(A.currentSemester || {});
+    if (!Number.isInteger(value) || value < 1 || value > total) return toast(`当前周需为 1-${total} 的整数`, "err");
     try {
       if (A.demo) {
-        A.currentSemester = Object.assign({}, A.currentSemester || {}, { current_week: value });
+        A.currentSemester = Object.assign({}, A.currentSemester || {}, {
+          current_week: value, week_set_at: new Date().toISOString(),
+        });
         A.currentSemesterName = A.currentSemesterName || "2026-2027-1";
         A.currentSemesterId = A.currentSemesterId || "11111111-1111-1111-1111-111111111101";
+        A.demoLog("设置", "课表", `当前教学周设为第 ${value} 周`);
       } else {
-        const { error } = await A.client.from("semesters").update({ current_week: value }).eq("id", A.currentSemesterId);
-        if (error) throw error;
-        A.currentSemester = Object.assign({}, A.currentSemester || {}, { current_week: value });
+        const res = await A.invoke("schedule-admin", { action: "set-week", semester_id: A.currentSemesterId, week: value });
+        const d = res?.data || {};
+        A.currentSemester = Object.assign({}, A.currentSemester || {}, {
+          current_week: Number(d.current_week ?? value),
+          week_set_at: d.week_set_at || new Date().toISOString(),
+        });
         await A.hydrate();
       }
       A.ui.schedule.week = "";
       A.render();
-      toast(`当前教学周已设为第 ${value} 周`, "ok");
+      toast(`当前教学周已设为第 ${value} 周，之后每周自动 +1`, "ok");
     } catch (e) { toast(A.humanError(e), "err"); }
   }
 
